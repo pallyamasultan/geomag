@@ -1,8 +1,14 @@
 import 'dart:math';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
-/// Widget grafik gelombang medan magnetik real-time yang bergulir dinamis
-/// (Live Scrolling Waveform Chart), terinspirasi dari aplikasi Phyphox.
+import '../theme/app_colors.dart';
+import 'app_card.dart';
+
+/// Kartu Fluktuasi Real-Time (kartu HITAM): grafik waveform lime.
+///
+/// [historyNt] riwayat total field dalam nanoTesla (nT). Satuan tampilan
+/// ringkasan di kartu ini µT; nilai dihitung live dari [historyNt], bukan
+/// hardcode.
 class LiveWaveformChart extends StatelessWidget {
   /// Riwayat nilai medan magnetik terkini dalam nanoTesla (nT).
   final List<double> historyNt;
@@ -13,126 +19,157 @@ class LiveWaveformChart extends StatelessWidget {
   const LiveWaveformChart({
     super.key,
     required this.historyNt,
-    this.height = 140.0,
+    this.height = 150.0,
   });
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
+    final hasData = historyNt.isNotEmpty;
+    final currentVal = hasData ? historyNt.last : 0.0;
+    final minVal = hasData ? historyNt.reduce(min) : 0.0;
+    final maxVal = hasData ? historyNt.reduce(max) : 0.0;
 
-    final currentVal = historyNt.isNotEmpty ? historyNt.last : 0.0;
-    final minVal = historyNt.isNotEmpty ? historyNt.reduce(min) : 0.0;
-    final maxVal = historyNt.isNotEmpty ? historyNt.reduce(max) : 0.0;
+    final minMicroT = minVal / 1000.0;
+    final maxMicroT = maxVal / 1000.0;
+    final currentMicroT = currentVal / 1000.0;
+    final halfSpanMicroT = ((maxVal - minVal).abs() / 1000.0) / 2.0;
 
-    return Card(
-      elevation: 2,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Row(
+    final rangeLabel = hasData
+        ? 'Buffer 100 Hz • Rentang ${minMicroT.toStringAsFixed(1)}–${maxMicroT.toStringAsFixed(1)} µT'
+        : 'Buffer 100 Hz • Rentang —';
+
+    return AppCard(
+      color: AppColors.black,
+      borderColor: AppColors.black,
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 28,
+                height: 28,
+                decoration: BoxDecoration(
+                  color: AppColors.lime.withValues(alpha: 0.15),
+                  borderRadius: BorderRadius.circular(AppRadius.small * 0.6),
+                ),
+                child: const Icon(
+                  Icons.show_chart,
+                  color: AppColors.lime,
+                  size: 17,
+                ),
+              ),
+              const SizedBox(width: 8),
+              const Expanded(
+                child: Text(
+                  'Fluktuasi Real-Time',
+                  style: TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w700,
+                    color: AppColors.textOnBlack,
+                  ),
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                decoration: BoxDecoration(
+                  color: AppColors.lime.withValues(alpha: 0.18),
+                  borderRadius: BorderRadius.circular(AppRadius.pill),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
                   children: [
-                    Icon(Icons.show_chart, color: theme.colorScheme.primary),
-                    const SizedBox(width: 8),
-                    Text(
-                      'Grafik Gelombang Real-Time',
-                      style: theme.textTheme.titleMedium?.copyWith(
-                        fontWeight: FontWeight.bold,
+                    Container(
+                      width: 7,
+                      height: 7,
+                      decoration: const BoxDecoration(
+                        color: AppColors.lime,
+                        shape: BoxShape.circle,
+                      ),
+                    ),
+                    const SizedBox(width: 5),
+                    const Text(
+                      'LIVE',
+                      style: TextStyle(
+                        color: AppColors.lime,
+                        fontWeight: FontWeight.w800,
+                        fontSize: 10,
+                        letterSpacing: 0.6,
                       ),
                     ),
                   ],
                 ),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                  decoration: BoxDecoration(
-                    color: Colors.green.withValues(alpha: 0.15),
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Container(
-                        width: 7,
-                        height: 7,
-                        decoration: const BoxDecoration(
-                          color: Colors.green,
-                          shape: BoxShape.circle,
-                        ),
-                      ),
-                      const SizedBox(width: 5),
-                      const Text(
-                        'LIVE',
-                        style: TextStyle(
-                          color: Colors.green,
-                          fontWeight: FontWeight.bold,
-                          fontSize: 10,
-                          letterSpacing: 0.5,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 6),
-            Text(
-              'Garis grafik melonjak saat melintas di atas batuan magnetik atau logam',
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: theme.colorScheme.onSurfaceVariant,
               ),
-            ),
-            const SizedBox(height: 12),
-            // Kanvas Grafik
-            SizedBox(
-              height: height,
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(10),
-                child: CustomPaint(
-                  painter: _WaveformPainter(
-                    values: historyNt,
-                    primaryColor: theme.colorScheme.primary,
-                    gridColor: isDark ? Colors.white12 : Colors.black12,
-                    fillColor: theme.colorScheme.primary.withValues(alpha: 0.12),
-                  ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          SizedBox(
+            height: height,
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(AppRadius.small * 0.6),
+              child: CustomPaint(
+                painter: _WaveformPainter(
+                  values: historyNt,
+                  primaryColor: AppColors.lime,
+                  gridColor: Colors.white.withValues(alpha: 0.08),
+                  fillColor: AppColors.lime.withValues(alpha: 0.14),
                 ),
               ),
             ),
-            const SizedBox(height: 8),
-            // Indikator Ringkasan Nilai Min/Max
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Text(
-                  'Min: ${minVal.toStringAsFixed(0)} nT',
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: Colors.blueAccent,
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  rangeLabel,
+                  style: const TextStyle(
+                    fontSize: 11,
+                    color: AppColors.textOnBlackMuted,
+                    fontWeight: FontWeight.w500,
+                  ),
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              Text(
+                hasData
+                    ? 'Simpangan Δ: ±${halfSpanMicroT.toStringAsFixed(2)} µT'
+                    : 'Simpangan Δ: ±—',
+                style: const TextStyle(
+                  fontSize: 11,
+                  color: AppColors.textOnBlackMuted,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Row(
+            children: [
+              const Expanded(
+                child: Text(
+                  'Sekarang',
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: AppColors.textOnBlack,
                     fontWeight: FontWeight.w600,
                   ),
                 ),
-                Text(
-                  'Kini: ${currentVal.toStringAsFixed(0)} nT',
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: theme.colorScheme.onSurface,
-                    fontWeight: FontWeight.bold,
-                  ),
+              ),
+              Text(
+                hasData ? '${currentMicroT.toStringAsFixed(3)} µT' : '—',
+                style: const TextStyle(
+                  fontSize: 12,
+                  color: AppColors.lime,
+                  fontWeight: FontWeight.w700,
                 ),
-                Text(
-                  'Maks: ${maxVal.toStringAsFixed(0)} nT',
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: Colors.redAccent,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ],
-            ),
-          ],
-        ),
+              ),
+            ],
+          ),
+        ],
       ),
     );
   }
@@ -156,7 +193,13 @@ class _WaveformPainter extends CustomPainter {
     final w = size.width;
     final h = size.height;
 
-    // 1. Gambar Garis Kisi-Kisi (Gridlines)
+    // Latar kanvas.
+    canvas.drawRect(
+      Rect.fromLTWH(0, 0, w, h),
+      Paint()..color = AppColors.black,
+    );
+
+    // Kisi-kisi.
     final gridPaint = Paint()
       ..color = gridColor
       ..strokeWidth = 1.0;
@@ -172,11 +215,10 @@ class _WaveformPainter extends CustomPainter {
 
     if (values.length < 2) return;
 
-    // 2. Skala Nilai Min dan Max
+    // Skala min/max + padding vertikal.
     var minVal = values.reduce(min);
     var maxVal = values.reduce(max);
 
-    // Berikan ruang padding vertikal minimal 500 nT agar grafik tidak gepeng
     if ((maxVal - minVal) < 500.0) {
       final mid = (minVal + maxVal) / 2.0;
       minVal = mid - 250.0;
@@ -188,17 +230,15 @@ class _WaveformPainter extends CustomPainter {
     }
 
     final range = maxVal - minVal;
+    if (range <= 0) return;
 
-    // 3. Bangun Path Garis dan Path Isi (Area)
     final linePath = Path();
     final fillPath = Path();
-
     final stepX = w / (values.length - 1);
 
     for (var i = 0; i < values.length; i++) {
       final x = i * stepX;
       final normalizedY = (values[i] - minVal) / range;
-      // Invert Y karena koordinat kanvas 0 di atas
       final y = h - (normalizedY * h).clamp(0.0, h);
 
       if (i == 0) {
@@ -214,29 +254,21 @@ class _WaveformPainter extends CustomPainter {
     fillPath.lineTo(w, h);
     fillPath.close();
 
-    // Gambar Area Bawah Garis
-    final fillPaint = Paint()..color = fillColor;
-    canvas.drawPath(fillPath, fillPaint);
+    canvas.drawPath(fillPath, Paint()..color = fillColor);
 
-    // Gambar Garis Gelombang
     final linePaint = Paint()
       ..color = primaryColor
       ..style = PaintingStyle.stroke
       ..strokeWidth = 2.2
       ..strokeCap = StrokeCap.round
       ..strokeJoin = StrokeJoin.round;
-
     canvas.drawPath(linePath, linePaint);
 
-    // Titik Terakhir (Kepala Gelombang)
     final lastNormY = (values.last - minVal) / range;
     final lastY = h - (lastNormY * h).clamp(0.0, h);
-    final dotPaint = Paint()..color = Colors.redAccent;
-    canvas.drawCircle(Offset(w, lastY), 4.5, dotPaint);
+    canvas.drawCircle(Offset(w, lastY), 4.5, Paint()..color = primaryColor);
   }
 
   @override
-  bool shouldRepaint(covariant _WaveformPainter oldDelegate) {
-    return true;
-  }
+  bool shouldRepaint(covariant _WaveformPainter oldDelegate) => true;
 }

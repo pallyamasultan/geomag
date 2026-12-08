@@ -1,7 +1,7 @@
 import 'dart:async';
 
 import 'package:drift/native.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:geomag/database/app_database.dart';
 import 'package:geomag/models/magnetometer_sample.dart';
@@ -18,10 +18,10 @@ class MockBaseScreenMagService extends MagnetometerService {
 
   @override
   Future<SensorInfo> getSensorInfo() async => const SensorInfo(
-        available: true,
-        isUncalibrated: true,
-        name: 'Mock Base Magnetometer',
-      );
+    available: true,
+    isUncalibrated: true,
+    name: 'Mock Base Magnetometer',
+  );
 
   void emitSamples(int count, double baseMicroT, double step) {
     for (var i = 0; i < count; i++) {
@@ -53,92 +53,96 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   testWidgets(
-      'BaseStationScreen alur mulai rekam base station, visualisasi drift, berhenti rekam, dan ekspor CSV',
-      (tester) async {
-    final mockService = MockBaseScreenMagService();
-    final testDb = AppDatabase(NativeDatabase.memory());
-    final baseService = BaseStationService(
-      database: testDb,
-      magnetometerService: mockService,
-      batchBufferSize: 5,
-    );
+    'BaseStationScreen alur mulai rekam base station, visualisasi drift, berhenti rekam, dan ekspor CSV',
+    (tester) async {
+      final mockService = MockBaseScreenMagService();
+      final testDb = AppDatabase(NativeDatabase.memory());
+      final baseService = BaseStationService(
+        database: testDb,
+        magnetometerService: mockService,
+        batchBufferSize: 5,
+      );
 
-    await tester.pumpWidget(
-      MaterialApp(
-        home: BaseStationScreen(
-          service: mockService,
-          database: testDb,
-          baseStationService: baseService,
+      await tester.pumpWidget(
+        MaterialApp(
+          home: BaseStationScreen(
+            service: mockService,
+            database: testDb,
+            baseStationService: baseService,
+          ),
         ),
-      ),
-    );
+      );
 
-    await tester.pumpAndSettle();
+      await tester.pumpAndSettle();
 
-    // Verifikasi UI awal
-    expect(find.text('Mode Base Station'), findsOneWidget);
-    expect(find.text('BASE STATION STANDBY'), findsOneWidget);
-    expect(find.text('Mulai Rekam Base Station'), findsOneWidget);
-    expect(find.byType(CustomPaint), findsWidgets);
-    expect(baseService.driftPoints, isEmpty);
+      // Verifikasi UI awal
+      expect(find.text('Mode Base Station'), findsOneWidget);
+      expect(find.text('BASE STATION STANDBY'), findsOneWidget);
+      expect(find.text('Mulai Rekam Base Station'), findsOneWidget);
+      expect(find.byType(CustomPaint), findsWidgets);
+      expect(baseService.driftPoints, isEmpty);
 
-    // Tekan tombol Mulai Rekam Base Station
-    final startBtn = find.text('Mulai Rekam Base Station');
-    await tester.ensureVisible(startBtn);
-    await tester.tap(startBtn);
-    await tester.pumpAndSettle();
+      // Tekan tombol Mulai Rekam Base Station
+      final startBtn = find.text('Mulai Rekam Base Station');
+      await tester.ensureVisible(startBtn);
+      await tester.tap(startBtn);
+      await tester.pumpAndSettle();
 
-    expect(find.text('SEDANG MEREKAM BASE STATION'), findsOneWidget);
-    expect(find.text('Hentikan Perekaman Base Station'), findsOneWidget);
+      expect(find.text('SEDANG MEREKAM BASE STATION'), findsOneWidget);
+      expect(find.text('Hentikan Perekaman Base Station'), findsOneWidget);
 
-    // Pancarkan 15 sampel medan kontinu
-    mockService.emitSamples(15, 45.0, 0.05);
-    await tester.pump(const Duration(milliseconds: 600));
-    await tester.pumpAndSettle();
+      // Pancarkan 15 sampel medan kontinu
+      mockService.emitSamples(15, 45.0, 0.05);
+      await tester.pump(const Duration(milliseconds: 600));
+      await tester.pumpAndSettle();
 
-    // Verifikasi kurva drift telah menerima titik sampel
-    expect(baseService.driftPoints, isNotEmpty);
+      // Verifikasi kurva drift telah menerima titik sampel
+      expect(baseService.driftPoints, isNotEmpty);
 
-    // Hentikan Perekaman
-    final stopBtn = find.text('Hentikan Perekaman Base Station');
-    await tester.ensureVisible(stopBtn);
-    await tester.tap(stopBtn);
-    await tester.pump();
-    await tester.runAsync(() async {
-      await Future.delayed(const Duration(milliseconds: 300));
-    });
-    await tester.pumpAndSettle();
+      // Hentikan Perekaman
+      final stopBtn = find.text('Hentikan Perekaman Base Station');
+      await tester.ensureVisible(stopBtn);
+      await tester.tap(stopBtn);
+      await tester.pump();
+      await tester.runAsync(() async {
+        await Future.delayed(const Duration(milliseconds: 300));
+      });
+      await tester.pumpAndSettle();
 
-    expect(baseService.isRecording, isFalse);
-    expect(find.text('Ekspor Dataset Base Station ke CSV'), findsOneWidget);
+      expect(baseService.isRecording, isFalse);
+      expect(find.text('Ekspor Dataset Base Station ke CSV'), findsOneWidget);
 
-    // Tunggu SnackBar dismiss agar tidak menghalangi tap
-    await tester.pump(const Duration(seconds: 4));
-    await tester.pumpAndSettle();
+      // Tunggu SnackBar dismiss agar tidak menghalangi tap
+      await tester.pump(const Duration(seconds: 4));
+      await tester.pumpAndSettle();
 
-    // Ekspor CSV
-    await tester.drag(find.byType(SingleChildScrollView), const Offset(0, -500));
-    await tester.pumpAndSettle();
+      // Ekspor CSV
+      await tester.drag(
+        find.byType(SingleChildScrollView),
+        const Offset(0, -500),
+      );
+      await tester.pumpAndSettle();
 
-    final exportBtn = find.byType(OutlinedButton);
-    expect(exportBtn, findsOneWidget);
+      final exportBtn = find.byType(OutlinedButton);
+      expect(exportBtn, findsOneWidget);
 
-    await tester.runAsync(() async {
-      await tester.tap(exportBtn);
-      await Future.delayed(const Duration(milliseconds: 300));
-    });
-    await tester.pumpAndSettle();
+      await tester.runAsync(() async {
+        await tester.tap(exportBtn);
+        await Future.delayed(const Duration(milliseconds: 300));
+      });
+      await tester.pumpAndSettle();
 
-    expect(find.textContaining('Terekspor:'), findsOneWidget);
+      expect(find.textContaining('Terekspor:'), findsOneWidget);
 
-    // Verifikasi di database
-    final stations = await testDb.select(testDb.stations).get();
-    expect(stations.length, equals(1));
+      // Verifikasi di database
+      final stations = await testDb.select(testDb.stations).get();
+      expect(stations.length, equals(1));
 
-    final samples = await testDb.select(testDb.samples).get();
-    expect(samples.length, equals(15));
+      final samples = await testDb.select(testDb.samples).get();
+      expect(samples.length, equals(15));
 
-    mockService.close();
-    await testDb.close();
-  });
+      mockService.close();
+      await testDb.close();
+    },
+  );
 }

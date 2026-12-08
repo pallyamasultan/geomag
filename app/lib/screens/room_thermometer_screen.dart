@@ -1,11 +1,12 @@
 import 'dart:async';
 import 'dart:math';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../models/device_thermal_sample.dart';
 import '../models/magnetometer_sample.dart';
 import '../models/weather_models.dart';
+import '../database/app_database.dart';
 import '../services/adm4_service.dart';
 import '../services/device_thermal_service.dart';
 import '../services/location_service.dart';
@@ -13,6 +14,11 @@ import '../services/magnetometer_service.dart';
 import '../services/room_climate_service.dart';
 import '../services/smart_notification_service.dart';
 import '../services/thermal_state_estimator.dart';
+import '../theme/app_colors.dart';
+import '../widgets/app_bottom_nav.dart';
+import '../widgets/app_card.dart';
+import '../widgets/app_drawer.dart';
+import '../widgets/app_header.dart';
 
 /// Layar Termometer Suhu Sekitar & Cuaca Wilayah.
 ///
@@ -51,6 +57,7 @@ class _RoomThermometerScreenState extends State<RoomThermometerScreen> {
   late final LocationService _locationService;
   late final Adm4Service _adm4Service;
   late final SmartNotificationService _notificationService;
+  late final AppDatabase _navigationDatabase;
 
   StreamSubscription<MagnetometerSample>? _subscription;
   StreamSubscription<DeviceThermalSample>? _thermalSubscription;
@@ -80,7 +87,9 @@ class _RoomThermometerScreenState extends State<RoomThermometerScreen> {
     _thermalEstimator = widget.thermalEstimator ?? ThermalStateEstimator();
     _locationService = widget.locationService ?? LocationService();
     _adm4Service = widget.adm4Service ?? Adm4Service();
-    _notificationService = widget.notificationService ?? SmartNotificationService();
+    _notificationService =
+        widget.notificationService ?? SmartNotificationService();
+    _navigationDatabase = AppDatabase();
 
     // Default lokasi: Cimalaka, Sumedang (Jawa Barat)
     _selectedLocation = Adm4Service.defaultLocations.first;
@@ -98,64 +107,59 @@ class _RoomThermometerScreenState extends State<RoomThermometerScreen> {
   }
 
   void _subscribeSensors() {
-    _subscription = _magnetometerService.sampleStream.listen(
-      (sample) {
-        if (mounted) {
-          setState(() {
-            _lastSample = sample;
-            if (_lastThermalSample == null && sample.batteryTempC > 0) {
-              final thermalSample = DeviceThermalSample(
-                timestampNs: sample.timestampNs,
-                batteryTempC: sample.batteryTempC,
-                isCharging: sample.isCharging,
-                isScreenOn: sample.isScreenOn,
-                pressureHpa: sample.pressureHpa,
-              );
-              _lastEstimation = _thermalEstimator.processSample(
-                sample: thermalSample,
-                userOffsetC: _calibrationOffsetC,
-              );
-            }
-          });
-
-          // Evaluasi notifikasi darurat medan magnet kritis (> 100 µT)
-          _notificationService.checkAndDispatchMagneticAlert(
-            totalFieldMicroT: sample.totalFieldMicroT,
-          );
-        }
-      },
-      onError: (_) {},
-    );
-
-    _thermalSubscription = _thermalService.thermalStream.listen(
-      (sample) {
-        if (mounted) {
-          _thermalService.recordSampleForLogging(sample);
-          if (!_thermalEstimator.profile.isCalibrated && _outdoorWeather != null) {
-            _syncWithOutdoorWeather(showFeedback: false);
-          }
-          final estimation = _thermalEstimator.processSample(
-            sample: sample,
-            userOffsetC: _calibrationOffsetC,
-          );
-          setState(() {
-            _lastThermalSample = sample;
-            _lastEstimation = estimation;
-          });
-
-          // Evaluasi notifikasi cerdas hawa panas (dengan filter game & charging)
-          if (estimation.estimatedTempC != null) {
-            _notificationService.checkAndDispatchThermalAlert(
-              ambientTempC: estimation.estimatedTempC!,
+    _subscription = _magnetometerService.sampleStream.listen((sample) {
+      if (mounted) {
+        setState(() {
+          _lastSample = sample;
+          if (_lastThermalSample == null && sample.batteryTempC > 0) {
+            final thermalSample = DeviceThermalSample(
+              timestampNs: sample.timestampNs,
               batteryTempC: sample.batteryTempC,
               isCharging: sample.isCharging,
-              currentNowMa: sample.currentNowMa,
+              isScreenOn: sample.isScreenOn,
+              pressureHpa: sample.pressureHpa,
+            );
+            _lastEstimation = _thermalEstimator.processSample(
+              sample: thermalSample,
+              userOffsetC: _calibrationOffsetC,
             );
           }
+        });
+
+        // Evaluasi notifikasi darurat medan magnet kritis (> 100 µT)
+        _notificationService.checkAndDispatchMagneticAlert(
+          totalFieldMicroT: sample.totalFieldMicroT,
+        );
+      }
+    }, onError: (_) {});
+
+    _thermalSubscription = _thermalService.thermalStream.listen((sample) {
+      if (mounted) {
+        _thermalService.recordSampleForLogging(sample);
+        if (!_thermalEstimator.profile.isCalibrated &&
+            _outdoorWeather != null) {
+          _syncWithOutdoorWeather(showFeedback: false);
         }
-      },
-      onError: (_) {},
-    );
+        final estimation = _thermalEstimator.processSample(
+          sample: sample,
+          userOffsetC: _calibrationOffsetC,
+        );
+        setState(() {
+          _lastThermalSample = sample;
+          _lastEstimation = estimation;
+        });
+
+        // Evaluasi notifikasi cerdas hawa panas (dengan filter game & charging)
+        if (estimation.estimatedTempC != null) {
+          _notificationService.checkAndDispatchThermalAlert(
+            ambientTempC: estimation.estimatedTempC!,
+            batteryTempC: sample.batteryTempC,
+            isCharging: sample.isCharging,
+            currentNowMa: sample.currentNowMa,
+          );
+        }
+      }
+    }, onError: (_) {});
   }
 
   /// Menyelaraskan patokan suhu sekitar secara otomatis ke suhu cuaca lingkungan.
@@ -163,7 +167,8 @@ class _RoomThermometerScreenState extends State<RoomThermometerScreen> {
     final weather = _outdoorWeather;
     if (weather == null) return;
 
-    final batTemp = _lastThermalSample?.batteryTempC ?? _lastSample?.batteryTempC ?? 32.0;
+    final batTemp =
+        _lastThermalSample?.batteryTempC ?? _lastSample?.batteryTempC ?? 32.0;
     if (batTemp <= 0) return;
 
     final d0 = (batTemp - weather.temperatureC).clamp(0.5, 12.0);
@@ -257,7 +262,9 @@ class _RoomThermometerScreenState extends State<RoomThermometerScreen> {
         setState(() => _isFetchingGps = false);
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
-            content: Text('Layanan lokasi (GPS) di HP dinonaktifkan. Silakan aktifkan GPS.'),
+            content: Text(
+              'Layanan lokasi (GPS) di HP dinonaktifkan. Silakan aktifkan GPS.',
+            ),
             backgroundColor: Colors.orange,
           ),
         );
@@ -266,20 +273,14 @@ class _RoomThermometerScreenState extends State<RoomThermometerScreen> {
       if (mounted) {
         setState(() => _isFetchingGps = false);
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(e.message),
-            backgroundColor: Colors.redAccent,
-          ),
+          SnackBar(content: Text(e.message), backgroundColor: Colors.redAccent),
         );
       }
     } on LocationPermissionPermanentlyDeniedException catch (e) {
       if (mounted) {
         setState(() => _isFetchingGps = false);
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(e.message),
-            backgroundColor: Colors.redAccent,
-          ),
+          SnackBar(content: Text(e.message), backgroundColor: Colors.redAccent),
         );
       }
     } catch (e) {
@@ -300,6 +301,7 @@ class _RoomThermometerScreenState extends State<RoomThermometerScreen> {
     _subscription?.cancel();
     _thermalSubscription?.cancel();
     _tickerTimer?.cancel();
+    _navigationDatabase.close();
     super.dispose();
   }
 
@@ -307,18 +309,18 @@ class _RoomThermometerScreenState extends State<RoomThermometerScreen> {
     return _lastSample ??
         MagnetometerSample(
           timestampNs: DateTime.now().microsecondsSinceEpoch * 1000,
-          rawXMicroT: 18.2,
-          rawYMicroT: -24.5,
-          rawZMicroT: 34.8,
+          rawXMicroT: 0.0,
+          rawYMicroT: 0.0,
+          rawZMicroT: 0.0,
           biasXMicroT: 0.0,
           biasYMicroT: 0.0,
           biasZMicroT: 0.0,
-          accuracy: 3,
-          isUncalibrated: false,
+          accuracy: 0,
+          isUncalibrated: true,
           batteryTempC: _lastThermalSample?.batteryTempC ?? -1.0,
           isCharging: _lastThermalSample?.isCharging ?? false,
           isScreenOn: _lastThermalSample?.isScreenOn ?? true,
-          pressureHpa: _lastThermalSample?.pressureHpa ?? 1013.2,
+          pressureHpa: _lastThermalSample?.pressureHpa ?? -1.0,
         );
   }
 
@@ -345,21 +347,23 @@ class _RoomThermometerScreenState extends State<RoomThermometerScreen> {
           );
 
     return Scaffold(
-      appBar: AppBar(
+      drawer: AppDrawer(
+        current: AppDrawerPage.suhu,
+        database: _navigationDatabase,
+        service: _magnetometerService,
+      ),
+      appBar: AppHeader(
+        title: 'Hawa Suhu & Cuaca',
         leading: IconButton(
           icon: const Icon(Icons.arrow_back_ios_new_rounded),
           onPressed: () => Navigator.pop(context),
         ),
-        title: const Text(
-          'Termometer',
-          style: TextStyle(fontWeight: FontWeight.bold, fontSize: 20),
-        ),
-        centerTitle: true,
+        actions: [_buildUnitToggle(theme), const SizedBox(width: 8)],
       ),
       body: SafeArea(
         child: Column(
           children: [
-            // Konten Utama berdasarkan tab terpilih
+            _buildFigmaTabs(theme),
             Expanded(
               child: IndexedStack(
                 index: _currentTabIndex,
@@ -373,34 +377,78 @@ class _RoomThermometerScreenState extends State<RoomThermometerScreen> {
           ],
         ),
       ),
-      bottomNavigationBar: BottomNavigationBar(
-        currentIndex: _currentTabIndex,
-        onTap: (index) {
+      bottomNavigationBar: AppBottomNav(
+        current: AppNavTab.suhu,
+        database: _navigationDatabase,
+        service: _magnetometerService,
+      ),
+    );
+  }
+
+  Widget _buildFigmaTabs(ThemeData theme) {
+    return Container(
+      margin: const EdgeInsets.fromLTRB(16, 10, 16, 4),
+      child: Row(
+        children: [
+          Expanded(child: _tabPill('Suhu Sekitar', 0, Icons.thermostat)),
+          const SizedBox(width: 8),
+          Expanded(child: _tabPill('Cuaca Wilayah', 1, Icons.wb_sunny)),
+        ],
+      ),
+    );
+  }
+
+  Widget _tabPill(String label, int index, IconData icon) {
+    final selected = _currentTabIndex == index;
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(AppRadius.pill),
+        onTap: () {
           setState(() => _currentTabIndex = index);
           if (index == 1) {
-            final shouldRefresh = _outdoorWeather == null ||
-                DateTime.now().difference(_outdoorWeather!.lastUpdated).inMinutes >= 5;
-            if (shouldRefresh) {
-              _loadOutdoorWeather(forceRefresh: true);
-            }
+            final shouldRefresh =
+                _outdoorWeather == null ||
+                DateTime.now()
+                        .difference(_outdoorWeather!.lastUpdated)
+                        .inMinutes >=
+                    5;
+            if (shouldRefresh) _loadOutdoorWeather(forceRefresh: true);
           }
         },
-        selectedItemColor: const Color(0xFF00A8B5),
-        unselectedItemColor: theme.colorScheme.onSurface.withValues(alpha: 0.5),
-        items: const [
-          BottomNavigationBarItem(
-            icon: Icon(Icons.device_thermostat_rounded),
-            label: 'Suhu Sekitar',
+        child: Container(
+          padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 8),
+          decoration: BoxDecoration(
+            color: selected ? AppColors.black : AppColors.card,
+            borderRadius: BorderRadius.circular(AppRadius.pill),
+            border: Border.all(
+              color: selected ? AppColors.black : AppColors.cardBorder,
+            ),
           ),
-          BottomNavigationBarItem(
-            icon: Icon(Icons.wb_sunny_rounded),
-            label: 'Cuaca Wilayah',
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(
+                icon,
+                size: 16,
+                color: selected ? AppColors.lime : AppColors.textPrimary,
+              ),
+              const SizedBox(width: 6),
+              Flexible(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                    color: selected ? AppColors.lime : AppColors.textPrimary,
+                  ),
+                ),
+              ),
+            ],
           ),
-          BottomNavigationBarItem(
-            icon: Icon(Icons.settings_rounded),
-            label: 'Pengaturan',
-          ),
-        ],
+        ),
       ),
     );
   }
@@ -411,377 +459,287 @@ class _RoomThermometerScreenState extends State<RoomThermometerScreen> {
   Widget _buildIndoorView(ThemeData theme, RoomClimateData data) {
     final tempValue = _isFahrenheit ? data.ambientTempF : data.ambientTempC;
     final tempUnit = _isFahrenheit ? '°F' : '°C';
+    final hasSensorData = _lastSample != null || _lastThermalSample != null;
+
+    final rawBatteryTempC =
+        _lastThermalSample?.batteryTempC ?? _lastSample?.batteryTempC;
+    final hasBatteryTemp = rawBatteryTempC != null && rawBatteryTempC > -1.0;
+
+    final hasPressure =
+        ((_lastSample?.pressureHpa ?? -1.0) > 0.0) ||
+        ((_lastThermalSample?.pressureHpa ?? -1.0) > 0.0);
+
+    final humidity = data.relativeHumidityPercent;
+    final ambientTempC = data.ambientTempC;
+    final dewPointC = ambientTempC == null
+        ? null
+        : _dewPointC(ambientTempC, humidity);
+    final dewPointDisplay = dewPointC == null
+        ? '—'
+        : '${_formatTemp(_isFahrenheit ? (dewPointC * 9 / 5) + 32.0 : dewPointC)}$tempUnit';
+
+    final heatWarning = ambientTempC != null && ambientTempC >= 35.0;
 
     return SingleChildScrollView(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
       child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          // 1. Unit Toggle Pills: [✓ °C] [°F]
-          _buildUnitToggle(theme),
-          const SizedBox(height: 10),
-
-          // Status Chip Estimator Fisika Termal
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-            decoration: BoxDecoration(
-              color: data.isHardwareSensor
-                  ? const Color(0xFFE8F5E9)
-                  : (_thermalEstimator.profile.isCalibrated
-                      ? const Color(0xFFE0F7FA)
-                      : const Color(0xFFFFF8E1)),
-              borderRadius: BorderRadius.circular(20),
-              border: Border.all(
-                color: data.isHardwareSensor
-                    ? const Color(0xFF81C784)
-                    : (_thermalEstimator.profile.isCalibrated
-                        ? const Color(0xFF4DD0E1)
-                        : const Color(0xFFFFD54F)),
-              ),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
+          // Kartu utama Figma.
+          AppCard(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Icon(
-                  data.isHardwareSensor
-                      ? Icons.check_circle_rounded
-                      : (_thermalEstimator.profile.isCalibrated
-                          ? Icons.verified_rounded
-                          : Icons.info_outline_rounded),
-                  size: 14,
-                  color: data.isHardwareSensor
-                      ? const Color(0xFF2E7D32)
-                      : (_thermalEstimator.profile.isCalibrated
-                          ? const Color(0xFF00838F)
-                          : const Color(0xFFF57F17)),
+                Row(
+                  children: [
+                    const Expanded(
+                      child: Text(
+                        'TERMOMETER RUANGAN',
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: 0.4,
+                          color: AppColors.textPrimary,
+                        ),
+                      ),
+                    ),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 9,
+                        vertical: 5,
+                      ),
+                      decoration: BoxDecoration(
+                        color: AppColors.limePill,
+                        borderRadius: BorderRadius.circular(AppRadius.pill),
+                      ),
+                      child: Text(
+                        hasSensorData
+                            ? 'Akurasi ±${_formatTemp(data.uncertaintyC)} °C'
+                            : 'Akurasi —',
+                        style: const TextStyle(
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w700,
+                          color: AppColors.limeDark,
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
-                const SizedBox(width: 6),
+                const SizedBox(height: 8),
+                // Gauge + angka + status + model termal (render dari komponen existing).
+                _buildSuhuSekitarDialCard(
+                  theme,
+                  data,
+                  hasSensorData ? tempValue : null,
+                  tempUnit,
+                ),
+                const SizedBox(height: 8),
                 Text(
-                  data.statusBadgeLabel,
+                  hasSensorData
+                      ? (data.comfortLevel == RoomComfortLevel.comfortable
+                            ? 'Hawa Ruangan Nyaman & Sejuk'
+                            : data.statusTitle)
+                      : 'Menunggu data sensor...',
+                  textAlign: TextAlign.center,
                   style: TextStyle(
-                    fontSize: 12,
+                    color:
+                        hasSensorData &&
+                            data.comfortLevel == RoomComfortLevel.comfortable
+                        ? AppColors.limeDark
+                        : AppColors.textSecondary,
                     fontWeight: FontWeight.w600,
-                    color: data.isHardwareSensor
-                        ? const Color(0xFF2E7D32)
-                        : (_thermalEstimator.profile.isCalibrated
-                            ? const Color(0xFF00838F)
-                            : const Color(0xFFF57F17)),
+                    fontSize: 12.5,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                const Text(
+                  'Model Termal Ekspos Baterai + Termistor NTC',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    fontSize: 11,
+                    color: AppColors.textSecondary,
                   ),
                 ),
               ],
             ),
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: 12),
 
-          // Banner Recording CSV jika aktif
-          if (_thermalService.isLogging) ...[
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-              decoration: BoxDecoration(
-                color: const Color(0xFFFFEBEE),
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: const Color(0xFFEF5350)),
-              ),
-              child: Row(
-                children: [
-                  const Icon(Icons.fiber_manual_record_rounded, color: Colors.red, size: 16),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      'Merekam CSV: ${_loggingElapsedSeconds}s (${_thermalService.loggedSamplesCount} sampel)',
-                      style: const TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.bold,
-                        color: Color(0xFFC62828),
-                      ),
-                    ),
-                  ),
-                  TextButton(
-                    onPressed: _toggleCsvLogging,
-                    style: TextButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                      minimumSize: Size.zero,
-                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    ),
-                    child: const Text('Simpan', style: TextStyle(color: Color(0xFFC62828), fontWeight: FontWeight.bold)),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 8),
-          ],
-
-          // 2. Banner Peringatan Panas jika Perangkat Panas
-          if (data.warningMessage != null) ...[
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-              decoration: BoxDecoration(
-                color: const Color(0xFFFFF3E0),
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(
-                  color: const Color(0xFFFFB74D),
-                ),
-              ),
-              child: Row(
-                children: [
-                  const Icon(
-                    Icons.info_outline_rounded,
-                    color: Color(0xFFF57C00),
-                    size: 18,
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      data.warningMessage!,
-                      style: const TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
-                        color: Color(0xFFE65100),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 12),
-          ],
-
-          // 2B. Banner Penyesuaian Otomatis Patokan Cuaca Lingkungan
-          if (_outdoorWeather != null) ...[
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
-              decoration: BoxDecoration(
-                color: const Color(0xFF00A8B5).withValues(alpha: 0.1),
-                borderRadius: BorderRadius.circular(16),
-                border: Border.all(
-                  color: const Color(0xFF00A8B5).withValues(alpha: 0.35),
-                  width: 1.0,
-                ),
-              ),
-              child: Row(
-                children: [
-                  const Icon(Icons.auto_awesome_rounded, color: Color(0xFF00A8B5), size: 20),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Patokan Cuaca: ${_outdoorWeather!.cityName} (${_outdoorWeather!.temperatureC.toStringAsFixed(1)} °C)',
-                          style: const TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.bold,
-                            color: Color(0xFF00838F),
-                          ),
-                        ),
-                        Text(
-                          _thermalEstimator.profile.deviceId.startsWith('auto_')
-                              ? 'Suhu sekitar otomatis membaca patokan cuaca lingkungan.'
-                              : 'Ketuk selaraskan untuk menjadikan suhu cuaca sebagai patokan.',
-                          style: TextStyle(
-                            fontSize: 11,
-                            color: theme.colorScheme.onSurface.withValues(alpha: 0.7),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  FilledButton.tonal(
-                    onPressed: () => _syncWithOutdoorWeather(showFeedback: true),
-                    style: FilledButton.styleFrom(
-                      backgroundColor: const Color(0xFF00A8B5).withValues(alpha: 0.2),
-                      foregroundColor: const Color(0xFF00838F),
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                      minimumSize: Size.zero,
-                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const Icon(Icons.sync_rounded, size: 14),
-                        const SizedBox(width: 4),
-                        Text(
-                          _thermalEstimator.profile.deviceId.startsWith('auto_')
-                              ? 'Sinkron'
-                              : 'Sesuaikan',
-                          style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 12),
-          ],
-
-          // 3. Hero Card Dial Meter: Suhu Sekitar
-          _buildSuhuSekitarDialCard(theme, data, tempValue, tempUnit),
-          const SizedBox(height: 14),
-
-          // 4. Baris Kartu 1: Panas Perangkat & Baterai
           Row(
             children: [
               Expanded(
                 child: _buildMetricTile(
                   theme: theme,
                   icon: Icons.device_thermostat_rounded,
-                  iconColor: data.thermalState == DeviceThermalState.hot
-                      ? const Color(0xFFFF5252)
-                      : (data.thermalState == DeviceThermalState.warm
-                          ? const Color(0xFFFFA000)
-                          : const Color(0xFF00BFA5)),
-                  title: 'Panas Perangkat',
-                  value: data.thermalStateLabel,
-                  valueColor: data.thermalState == DeviceThermalState.hot
-                      ? const Color(0xFFFF5252)
-                      : null,
+                  iconColor: AppColors.limeDark,
+                  title: 'Suhu Baterai HP',
+                  value: hasBatteryTemp
+                      ? '${_formatTemp(rawBatteryTempC)} °C'
+                      : '—',
+                  subtitle: data.thermalStateLabel,
                 ),
               ),
-              const SizedBox(width: 12),
+              const SizedBox(width: 10),
               Expanded(
                 child: _buildMetricTile(
                   theme: theme,
-                  icon: Icons.battery_charging_full_rounded,
-                  iconColor: const Color(0xFFFFA000),
-                  title: 'Baterai',
-                  value: '${_formatTemp(data.hardwareTempC)} °C',
+                  icon: Icons.water_drop_outlined,
+                  iconColor: AppColors.limeDark,
+                  title: 'Kelembaban Udara',
+                  value: hasSensorData
+                      ? '${humidity.toStringAsFixed(0)}%'
+                      : '—',
+                  subtitle: dewPointDisplay == '—'
+                      ? 'Titik Embun —'
+                      : 'Titik Embun $dewPointDisplay',
                 ),
               ),
             ],
           ),
-          const SizedBox(height: 12),
-
-          // 5. Baris Kartu 2: Kualitas Udara & Radar Cuaca
+          const SizedBox(height: 10),
           Row(
             children: [
               Expanded(
                 child: _buildMetricTile(
                   theme: theme,
-                  icon: Icons.directions_car_rounded,
-                  iconColor: const Color(0xFFFBC02D),
-                  title: 'Kualitas Udara',
-                  value: data.airQualityLabel,
+                  icon: Icons.speed_outlined,
+                  iconColor: AppColors.limeDark,
+                  title: 'Tekanan Barometer',
+                  value: hasPressure
+                      ? '${data.pressureHpa.toStringAsFixed(1)} hPa'
+                      : '—',
+                  subtitle:
+                      data.warningMessage == null && !data.isHotspotDetected
+                      ? 'Kondisi Udara Stabil'
+                      : 'Perlu dicek',
                 ),
               ),
-              const SizedBox(width: 12),
+              const SizedBox(width: 10),
               Expanded(
                 child: _buildMetricTile(
                   theme: theme,
-                  icon: Icons.public_rounded,
-                  iconColor: const Color(0xFF00BCD4),
-                  title: 'Radar Cuaca',
-                  value: '${data.pressureHpa.toStringAsFixed(1)} hPa',
+                  icon: Icons.terrain_outlined,
+                  iconColor: AppColors.limeDark,
+                  title: 'Elevasi Lapangan',
+                  value: _outdoorWeather?.elevationM == null
+                      ? '—'
+                      : '${_outdoorWeather!.elevationM!.toStringAsFixed(0)} mdpl',
+                  subtitle: _outdoorWeather?.elevationM == null
+                      ? '—'
+                      : 'Barometer & GPS',
+                  highlightBlack: true,
                 ),
               ),
             ],
           ),
           const SizedBox(height: 12),
 
-          // 6. Kartu Detektor Hawa Panas Terfokus (Joule Heating)
+          if (heatWarning)
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: AppColors.warningOrange.withValues(alpha: 0.10),
+                borderRadius: BorderRadius.circular(AppRadius.small),
+                border: Border.all(
+                  color: AppColors.warningOrange.withValues(alpha: 0.35),
+                ),
+              ),
+              child: Row(
+                children: [
+                  const Icon(
+                    Icons.warning_amber_rounded,
+                    size: 18,
+                    color: AppColors.warningOrange,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      data.warningMessage ??
+                          '⚠ Peringatan Hawa Panas (≥35.0 °C) Aktif — Otomatis senyap saat perangkat dipakai beban berat atau pengisian daya.',
+                      style: const TextStyle(
+                        fontSize: 11.5,
+                        height: 1.35,
+                        fontWeight: FontWeight.w600,
+                        color: AppColors.warningOrange,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          const SizedBox(height: 12),
           _buildHotspotCard(theme, data),
-          const SizedBox(height: 16),
+          if (_thermalService.isLogging) ...[
+            const SizedBox(height: 8),
+            Text(
+              'Merekam CSV: ${_loggingElapsedSeconds}s (${_thermalService.loggedSamplesCount} sampel)',
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                fontSize: 11,
+                color: AppColors.textSecondary,
+              ),
+            ),
+          ],
         ],
       ),
     );
   }
 
+  double? _dewPointC(double tempC, double humidityPercent) {
+    if (humidityPercent <= 0.0) return null;
+    final rh = humidityPercent.clamp(0.1, 100.0);
+    const a = 17.27;
+    const b = 237.7;
+    final gamma = (a * tempC / (b + tempC)) + log(rh / 100.0);
+    return b * gamma / (a - gamma);
+  }
+
   /// Unit Toggle Pill Besar (°C / °F)
   Widget _buildUnitToggle(ThemeData theme) {
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.center,
-      children: [
-        // Tombol °C
-        GestureDetector(
-          onTap: () {
-            if (_isFahrenheit) setState(() => _isFahrenheit = false);
-          },
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 200),
-            padding: const EdgeInsets.symmetric(horizontal: 42, vertical: 12),
-            decoration: BoxDecoration(
-              color: !_isFahrenheit
-                  ? const Color(0xFF00C49F)
-                  : theme.colorScheme.surfaceContainerHighest,
-              borderRadius: BorderRadius.circular(28),
-              boxShadow: !_isFahrenheit
-                  ? [
-                      BoxShadow(
-                        color: const Color(0xFF00C49F).withValues(alpha: 0.35),
-                        blurRadius: 8,
-                        offset: const Offset(0, 3),
-                      ),
-                    ]
-                  : null,
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (!_isFahrenheit) ...[
-                  const Icon(Icons.check_rounded, color: Colors.white, size: 18),
-                  const SizedBox(width: 6),
-                ],
-                Text(
-                  '°C',
-                  style: TextStyle(
-                    fontWeight: FontWeight.bold,
-                    fontSize: 16,
-                    color: !_isFahrenheit
-                        ? Colors.white
-                        : theme.colorScheme.onSurfaceVariant,
-                  ),
-                ),
-              ],
-            ),
-          ),
+    return FittedBox(
+      fit: BoxFit.scaleDown,
+      child: Container(
+        padding: const EdgeInsets.all(3),
+        decoration: BoxDecoration(
+          color: AppColors.background,
+          borderRadius: BorderRadius.circular(AppRadius.pill),
+          border: Border.all(color: AppColors.cardBorder),
         ),
-        const SizedBox(width: 12),
+        child: Wrap(
+          children: [
+            _unitChip('°C', !_isFahrenheit, () {
+              if (_isFahrenheit) setState(() => _isFahrenheit = false);
+            }),
+            _unitChip('°F', _isFahrenheit, () {
+              if (!_isFahrenheit) setState(() => _isFahrenheit = true);
+            }),
+          ],
+        ),
+      ),
+    );
+  }
 
-        // Tombol °F
-        GestureDetector(
-          onTap: () {
-            if (!_isFahrenheit) setState(() => _isFahrenheit = true);
-          },
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 200),
-            padding: const EdgeInsets.symmetric(horizontal: 42, vertical: 12),
-            decoration: BoxDecoration(
-              color: _isFahrenheit
-                  ? const Color(0xFFFFA000)
-                  : theme.colorScheme.surfaceContainerHighest,
-              borderRadius: BorderRadius.circular(28),
-              boxShadow: _isFahrenheit
-                  ? [
-                      BoxShadow(
-                        color: const Color(0xFFFFA000).withValues(alpha: 0.35),
-                        blurRadius: 8,
-                        offset: const Offset(0, 3),
-                      ),
-                    ]
-                  : null,
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (_isFahrenheit) ...[
-                  const Icon(Icons.check_rounded, color: Colors.white, size: 18),
-                  const SizedBox(width: 6),
-                ],
-                Text(
-                  '°F',
-                  style: TextStyle(
-                    fontWeight: FontWeight.bold,
-                    fontSize: 16,
-                    color: _isFahrenheit
-                        ? Colors.white
-                        : theme.colorScheme.onSurfaceVariant,
-                  ),
-                ),
-              ],
-            ),
+  Widget _unitChip(String label, bool selected, VoidCallback onTap) {
+    return InkWell(
+      borderRadius: BorderRadius.circular(AppRadius.pill),
+      onTap: onTap,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 180),
+        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 5),
+        decoration: BoxDecoration(
+          color: selected ? AppColors.black : Colors.transparent,
+          borderRadius: BorderRadius.circular(AppRadius.pill),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontWeight: FontWeight.w800,
+            fontSize: 11,
+            color: selected ? AppColors.lime : AppColors.textSecondary,
           ),
         ),
-      ],
+      ),
     );
   }
 
@@ -792,19 +750,11 @@ class _RoomThermometerScreenState extends State<RoomThermometerScreen> {
     double? tempValue,
     String tempUnit,
   ) {
-    const cardBgColor = Color(0xFF00A8B5);
-
     return Container(
       decoration: BoxDecoration(
-        color: cardBgColor,
-        borderRadius: BorderRadius.circular(26),
-        boxShadow: [
-          BoxShadow(
-            color: cardBgColor.withValues(alpha: 0.35),
-            blurRadius: 14,
-            offset: const Offset(0, 6),
-          ),
-        ],
+        color: AppColors.background,
+        borderRadius: BorderRadius.circular(AppRadius.card * 0.75),
+        border: Border.all(color: AppColors.cardBorder),
       ),
       padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
       child: Column(
@@ -813,17 +763,23 @@ class _RoomThermometerScreenState extends State<RoomThermometerScreen> {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              const SizedBox(width: 24), // Spacer keseimbangan
-              const Text(
-                'Suhu Sekitar',
-                style: TextStyle(
-                  color: Colors.white,
-                  fontWeight: FontWeight.bold,
-                  fontSize: 18,
+              const Expanded(
+                child: Text(
+                  'Suhu Sekitar',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: AppColors.textPrimary,
+                    fontWeight: FontWeight.bold,
+                    fontSize: 18,
+                  ),
                 ),
               ),
               PopupMenuButton<String>(
-                icon: const Icon(Icons.more_vert_rounded, color: Colors.white),
+                icon: const Icon(
+                  Icons.more_vert_rounded,
+                  color: AppColors.textPrimary,
+                ),
                 onSelected: (val) {
                   if (val == 'kalibrasi') {
                     setState(() => _currentTabIndex = 2);
@@ -865,36 +821,48 @@ class _RoomThermometerScreenState extends State<RoomThermometerScreen> {
           SizedBox(
             width: 260,
             height: 220,
-            child: TweenAnimationBuilder<double>(
-              key: ValueKey(_isFahrenheit),
-              tween: Tween<double>(
-                begin: _isFahrenheit ? 68.0 : 20.0,
-                end: (_isFahrenheit ? data.ambientTempF : data.ambientTempC) ?? (_isFahrenheit ? 68.0 : 20.0),
-              ),
-              duration: const Duration(milliseconds: 700),
-              curve: Curves.easeOutCubic,
-              builder: (context, animatedTemp, child) {
-                final minScale = -10.0;
-                final maxScale = _isFahrenheit ? 140.0 : 50.0;
-                return CustomPaint(
-                  size: const Size(260, 220),
-                  painter: _SpeedometerDialPainter(
-                    temperatureValue: animatedTemp,
-                    minScale: minScale,
-                    maxScale: maxScale,
-                    displayTemp: _formatTemp(tempValue),
-                    displayUnit: tempUnit,
+            child: tempValue == null
+                ? Center(
+                    child: Text(
+                      '—',
+                      style: TextStyle(
+                        color: AppColors.textSecondary,
+                        fontSize: 42,
+                        fontWeight: FontWeight.w900,
+                      ),
+                    ),
+                  )
+                : TweenAnimationBuilder<double>(
+                    key: ValueKey(_isFahrenheit),
+                    tween: Tween<double>(begin: tempValue, end: tempValue),
+                    duration: const Duration(milliseconds: 700),
+                    curve: Curves.easeOutCubic,
+                    builder: (context, animatedTemp, child) {
+                      final minScale = -10.0;
+                      final maxScale = _isFahrenheit ? 140.0 : 50.0;
+                      return CustomPaint(
+                        size: const Size(260, 220),
+                        painter: _SpeedometerDialPainter(
+                          temperatureValue: animatedTemp,
+                          minScale: minScale,
+                          maxScale: maxScale,
+                          displayTemp: _formatTemp(tempValue),
+                          displayUnit: tempUnit,
+                        ),
+                      );
+                    },
                   ),
-                );
-              },
-            ),
           ),
           const SizedBox(height: 8),
 
           // Tombol Analisis Suhu
           ElevatedButton.icon(
             onPressed: () => _showAnalysisModal(data),
-            icon: const Icon(Icons.auto_graph_rounded, size: 16, color: Colors.white),
+            icon: const Icon(
+              Icons.auto_graph_rounded,
+              size: 16,
+              color: Colors.white,
+            ),
             label: const Text(
               'Analisis Suhu',
               style: TextStyle(
@@ -925,28 +893,37 @@ class _RoomThermometerScreenState extends State<RoomThermometerScreen> {
     required Color iconColor,
     required String title,
     required String value,
+    String? subtitle,
+    bool highlightBlack = false,
     Color? valueColor,
   }) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
-      decoration: BoxDecoration(
-        color: const Color(0xFF009AA8),
-        borderRadius: BorderRadius.circular(18),
-      ),
+    final foreground = highlightBlack ? Colors.white : AppColors.textPrimary;
+    final muted = highlightBlack
+        ? AppColors.textOnBlackMuted
+        : AppColors.textSecondary;
+
+    return AppCard(
+      color: highlightBlack ? AppColors.black : AppColors.card,
+      borderColor: highlightBlack ? AppColors.black : AppColors.cardBorder,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             children: [
-              Icon(icon, size: 20, color: iconColor),
-              const SizedBox(width: 8),
+              Icon(
+                icon,
+                size: 17,
+                color: highlightBlack ? AppColors.lime : iconColor,
+              ),
+              const SizedBox(width: 6),
               Expanded(
                 child: Text(
                   title,
-                  style: const TextStyle(
-                    fontSize: 12,
+                  style: TextStyle(
+                    fontSize: 11.5,
                     fontWeight: FontWeight.w600,
-                    color: Colors.white,
+                    color: muted,
                   ),
                   overflow: TextOverflow.ellipsis,
                 ),
@@ -957,12 +934,22 @@ class _RoomThermometerScreenState extends State<RoomThermometerScreen> {
           Text(
             value,
             style: TextStyle(
-              fontSize: 16,
-              fontWeight: FontWeight.bold,
-              color: valueColor ?? Colors.white,
+              fontSize: 15,
+              fontWeight: FontWeight.w800,
+              color: valueColor ?? foreground,
             ),
+            maxLines: 1,
             overflow: TextOverflow.ellipsis,
           ),
+          if (subtitle != null) ...[
+            const SizedBox(height: 4),
+            Text(
+              subtitle,
+              style: TextStyle(fontSize: 10.5, color: muted),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ],
         ],
       ),
     );
@@ -971,7 +958,9 @@ class _RoomThermometerScreenState extends State<RoomThermometerScreen> {
   /// Kartu Detektor Hawa Panas Terfokus (Joule Heating)
   Widget _buildHotspotCard(ThemeData theme, RoomClimateData data) {
     final isHotspot = data.isHotspotDetected;
-    final cardColor = isHotspot ? const Color(0xFFFF5252) : const Color(0xFF00BFA5);
+    final cardColor = isHotspot
+        ? const Color(0xFFFF5252)
+        : const Color(0xFF00BFA5);
 
     return Card(
       elevation: 0,
@@ -992,7 +981,9 @@ class _RoomThermometerScreenState extends State<RoomThermometerScreen> {
                 shape: BoxShape.circle,
               ),
               child: Icon(
-                isHotspot ? Icons.warning_amber_rounded : Icons.check_circle_outline_rounded,
+                isHotspot
+                    ? Icons.warning_amber_rounded
+                    : Icons.check_circle_outline_rounded,
                 color: cardColor,
                 size: 20,
               ),
@@ -1018,7 +1009,9 @@ class _RoomThermometerScreenState extends State<RoomThermometerScreen> {
                     style: TextStyle(
                       fontSize: 11,
                       height: 1.4,
-                      color: theme.colorScheme.onSurface.withValues(alpha: 0.75),
+                      color: theme.colorScheme.onSurface.withValues(
+                        alpha: 0.75,
+                      ),
                     ),
                   ),
                 ],
@@ -1119,7 +1112,9 @@ class _RoomThermometerScreenState extends State<RoomThermometerScreen> {
                 style: TextStyle(
                   fontSize: 11,
                   fontStyle: FontStyle.italic,
-                  color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.6),
+                  color: Theme.of(
+                    context,
+                  ).colorScheme.onSurface.withValues(alpha: 0.6),
                 ),
               ),
               const SizedBox(height: 12),
@@ -1197,7 +1192,9 @@ class _RoomThermometerScreenState extends State<RoomThermometerScreen> {
               const SizedBox(height: 14),
               TextField(
                 controller: textController,
-                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                keyboardType: const TextInputType.numberWithOptions(
+                  decimal: true,
+                ),
                 decoration: const InputDecoration(
                   labelText: 'Suhu Referensi Sekitar (°C)',
                   border: OutlineInputBorder(),
@@ -1281,7 +1278,9 @@ class _RoomThermometerScreenState extends State<RoomThermometerScreen> {
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
             decoration: BoxDecoration(
-              color: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.6),
+              color: theme.colorScheme.surfaceContainerHighest.withValues(
+                alpha: 0.6,
+              ),
               borderRadius: BorderRadius.circular(16),
               border: Border.all(
                 color: theme.colorScheme.outlineVariant.withValues(alpha: 0.5),
@@ -1318,11 +1317,19 @@ class _RoomThermometerScreenState extends State<RoomThermometerScreen> {
                           if (_selectedLocation.isGpsLocation) ...[
                             const SizedBox(width: 6),
                             Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 5,
+                                vertical: 1.5,
+                              ),
                               decoration: BoxDecoration(
-                                color: const Color(0xFF00E676).withValues(alpha: 0.2),
+                                color: const Color(
+                                  0xFF00E676,
+                                ).withValues(alpha: 0.2),
                                 borderRadius: BorderRadius.circular(6),
-                                border: Border.all(color: const Color(0xFF00E676), width: 0.8),
+                                border: Border.all(
+                                  color: const Color(0xFF00E676),
+                                  width: 0.8,
+                                ),
                               ),
                               child: const Text(
                                 'GPS',
@@ -1343,7 +1350,9 @@ class _RoomThermometerScreenState extends State<RoomThermometerScreen> {
                                 : ''),
                         style: TextStyle(
                           fontSize: 11,
-                          color: theme.colorScheme.onSurface.withValues(alpha: 0.6),
+                          color: theme.colorScheme.onSurface.withValues(
+                            alpha: 0.6,
+                          ),
                         ),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
@@ -1357,7 +1366,9 @@ class _RoomThermometerScreenState extends State<RoomThermometerScreen> {
                   children: [
                     IconButton.filledTonal(
                       tooltip: 'Deteksi GPS Saya',
-                      onPressed: _isFetchingGps ? null : _fetchCurrentGpsLocation,
+                      onPressed: _isFetchingGps
+                          ? null
+                          : _fetchCurrentGpsLocation,
                       icon: _isFetchingGps
                           ? const SizedBox(
                               width: 16,
@@ -1388,70 +1399,24 @@ class _RoomThermometerScreenState extends State<RoomThermometerScreen> {
           if (_isLoadingWeather) ...[
             const SizedBox(
               height: 220,
-              child: Center(
-                child: CircularProgressIndicator(),
-              ),
+              child: Center(child: CircularProgressIndicator()),
             ),
           ] else if (weather != null) ...[
             _buildOutdoorWeatherHeroCard(theme, weather),
 
-            // Slider Prakiraan Cuaca Tiap Jam (24 Jam)
+            const SizedBox(height: 12),
+
+            // Figma checklist Cuaca Wilayah BMKG.
+            _buildFigmaOutdoorChecklist(theme, weather),
+
+            // Prakiraan 12 Jam WIB — reuse hourly live data.
             if (weather.hourlyForecasts.isNotEmpty)
-              _buildHourlyForecastSection(theme, weather.hourlyForecasts),
+              _buildHourlyForecastSection(
+                theme,
+                weather.hourlyForecasts.take(12).toList(),
+              ),
 
             const SizedBox(height: 16),
-
-            // Grid 6 Parameter Lengkap Cuaca Wilayah
-            Row(
-              children: [
-                Expanded(
-                  child: _buildMetricTile(
-                    theme: theme,
-                    icon: Icons.water_drop_rounded,
-                    iconColor: const Color(0xFF29B6F6),
-                    title: 'Kelembaban Luar',
-                    value: '${weather.humidityPercent.toStringAsFixed(0)} %',
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: _buildMetricTile(
-                    theme: theme,
-                    icon: Icons.speed_rounded,
-                    iconColor: const Color(0xFFAB47BC),
-                    title: 'Tekanan Udara',
-                    value: '${weather.pressureHpa.toStringAsFixed(1)} hPa',
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            Row(
-              children: [
-                Expanded(
-                  child: _buildMetricTile(
-                    theme: theme,
-                    icon: Icons.air_rounded,
-                    iconColor: const Color(0xFF26A69A),
-                    title: 'Kecepatan Angin',
-                    value:
-                        '${weather.windSpeedKmh.toStringAsFixed(1)} km/j${weather.windDirectionText != null ? " (${weather.windDirectionText})" : ""}',
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: _buildMetricTile(
-                    theme: theme,
-                    icon: Icons.umbrella_rounded,
-                    iconColor: const Color(0xFF42A5F5),
-                    title: 'Curah Hujan',
-                    value: weather.precipitationMm != null && weather.precipitationMm! > 0
-                        ? '${weather.precipitationMm!.toStringAsFixed(1)} mm/j'
-                        : '0,0 mm (Nihil)',
-                  ),
-                ),
-              ],
-            ),
             const SizedBox(height: 12),
             Row(
               children: [
@@ -1473,7 +1438,9 @@ class _RoomThermometerScreenState extends State<RoomThermometerScreen> {
                     icon: Icons.cloud_outlined,
                     iconColor: const Color(0xFFFFA000),
                     title: 'Sumber Data',
-                    value: weather.isLive ? 'Online Real-Time' : 'Offline Cache',
+                    value: weather.isLive
+                        ? 'Online Real-Time'
+                        : 'Offline Cache',
                   ),
                 ),
               ],
@@ -1482,21 +1449,31 @@ class _RoomThermometerScreenState extends State<RoomThermometerScreen> {
 
             // Tombol Perbarui Cuaca
             ElevatedButton.icon(
-              onPressed: _isLoadingWeather ? null : () => _loadOutdoorWeather(forceRefresh: true),
+              onPressed: _isLoadingWeather
+                  ? null
+                  : () => _loadOutdoorWeather(forceRefresh: true),
               icon: _isLoadingWeather
                   ? const SizedBox(
                       width: 16,
                       height: 16,
-                      child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: Colors.white,
+                      ),
                     )
                   : const Icon(Icons.refresh_rounded, size: 18),
-              label: Text(_isLoadingWeather
-                  ? 'Memperbarui Cuaca Live...'
-                  : 'Perbarui Cuaca Live Sekarang'),
+              label: Text(
+                _isLoadingWeather
+                    ? 'Memperbarui Cuaca Live...'
+                    : 'Perbarui Cuaca Live Sekarang',
+              ),
               style: ElevatedButton.styleFrom(
                 backgroundColor: const Color(0xFF00A8B5),
                 foregroundColor: Colors.white,
-                padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 24,
+                  vertical: 12,
+                ),
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(16),
                 ),
@@ -1508,8 +1485,154 @@ class _RoomThermometerScreenState extends State<RoomThermometerScreen> {
     );
   }
 
-  /// Slider Prakiraan Cuaca Jam-jaman (24 Jam ke Depan)
-  Widget _buildHourlyForecastSection(ThemeData theme, List<HourlyForecast> hourly) {
+  Widget _buildFigmaOutdoorChecklist(
+    ThemeData theme,
+    OutdoorWeatherData weather,
+  ) {
+    final locationTitle = _selectedLocation.regency == null
+        ? weather.cityName
+        : '${weather.cityName}, ${_selectedLocation.regency}';
+    final windSubtitle = weather.windDirectionText ?? '—';
+
+    return AppCard(
+      padding: const EdgeInsets.all(14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      locationTitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w800,
+                        color: AppColors.textPrimary,
+                      ),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      weather.sourceLabel,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 11,
+                        color: AppColors.textSecondary,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+                decoration: BoxDecoration(
+                  color: AppColors.limePill,
+                  borderRadius: BorderRadius.circular(AppRadius.pill),
+                ),
+                child: const Text(
+                  'Aman Survei',
+                  style: TextStyle(
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w800,
+                    color: AppColors.limeDark,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Expanded(
+                child: _buildMetricTile(
+                  theme: theme,
+                  icon: Icons.air,
+                  iconColor: AppColors.limeDark,
+                  title: 'Kecepatan Angin',
+                  value: '${weather.windSpeedKmh.toStringAsFixed(0)} km/j',
+                  subtitle: windSubtitle,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: _buildMetricTile(
+                  theme: theme,
+                  icon: Icons.wb_sunny_outlined,
+                  iconColor: AppColors.warningOrange,
+                  title: 'Indeks UV',
+                  value: '—',
+                  subtitle: 'Data tidak tersedia',
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Expanded(
+                child: _buildMetricTile(
+                  theme: theme,
+                  icon: Icons.water_drop,
+                  iconColor: AppColors.limeDark,
+                  title: 'Kelembaban BMKG',
+                  value: '${weather.humidityPercent.toStringAsFixed(0)}%',
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: _buildMetricTile(
+                  theme: theme,
+                  icon: Icons.speed,
+                  iconColor: AppColors.limeDark,
+                  title: 'Tekanan Udara',
+                  value: '${weather.pressureHpa.toStringAsFixed(1)} hPa',
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Container(
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: AppColors.limePill,
+              borderRadius: BorderRadius.circular(AppRadius.small),
+              border: Border.all(
+                color: AppColors.limeDark.withValues(alpha: 0.2),
+              ),
+            ),
+            child: const Row(
+              children: [
+                Icon(Icons.check_circle, size: 17, color: AppColors.limeDark),
+                SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Kondisi Ideal Akuisisi Magnetik — verifikasi lokal; '
+                    'tidak ada data badai petir tambahan dari service.',
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      height: 1.35,
+                      fontWeight: FontWeight.w600,
+                      color: AppColors.limeDark,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildHourlyForecastSection(
+    ThemeData theme,
+    List<HourlyForecast> hourly,
+  ) {
     return Container(
       margin: const EdgeInsets.only(top: 14),
       padding: const EdgeInsets.all(14),
@@ -1525,10 +1648,14 @@ class _RoomThermometerScreenState extends State<RoomThermometerScreen> {
         children: [
           Row(
             children: [
-              const Icon(Icons.access_time_rounded, size: 16, color: Color(0xFF00A8B5)),
+              const Icon(
+                Icons.access_time_rounded,
+                size: 16,
+                color: Color(0xFF00A8B5),
+              ),
               const SizedBox(width: 6),
               const Text(
-                'Prakiraan Tiap Jam (24 Jam)',
+                'Prakiraan 12 Jam WIB',
                 style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
               ),
               const Spacer(),
@@ -1555,12 +1682,17 @@ class _RoomThermometerScreenState extends State<RoomThermometerScreen> {
 
                 return Container(
                   width: 74,
-                  padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 4),
+                  padding: const EdgeInsets.symmetric(
+                    vertical: 8,
+                    horizontal: 4,
+                  ),
                   decoration: BoxDecoration(
                     color: theme.colorScheme.surface,
                     borderRadius: BorderRadius.circular(12),
                     border: Border.all(
-                      color: theme.colorScheme.outlineVariant.withValues(alpha: 0.3),
+                      color: theme.colorScheme.outlineVariant.withValues(
+                        alpha: 0.3,
+                      ),
                     ),
                   ),
                   child: Column(
@@ -1571,7 +1703,9 @@ class _RoomThermometerScreenState extends State<RoomThermometerScreen> {
                         style: TextStyle(
                           fontSize: 11,
                           fontWeight: FontWeight.w600,
-                          color: theme.colorScheme.onSurface.withValues(alpha: 0.7),
+                          color: theme.colorScheme.onSurface.withValues(
+                            alpha: 0.7,
+                          ),
                         ),
                       ),
                       Text(
@@ -1589,7 +1723,9 @@ class _RoomThermometerScreenState extends State<RoomThermometerScreen> {
                         h.weatherCondition,
                         style: TextStyle(
                           fontSize: 9,
-                          color: theme.colorScheme.onSurface.withValues(alpha: 0.6),
+                          color: theme.colorScheme.onSurface.withValues(
+                            alpha: 0.6,
+                          ),
                         ),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
@@ -1605,9 +1741,14 @@ class _RoomThermometerScreenState extends State<RoomThermometerScreen> {
     );
   }
 
-  Widget _buildOutdoorWeatherHeroCard(ThemeData theme, OutdoorWeatherData weather) {
+  Widget _buildOutdoorWeatherHeroCard(
+    ThemeData theme,
+    OutdoorWeatherData weather,
+  ) {
     const cardBgColor = Color(0xFF00A8B5);
-    final tempValue = _isFahrenheit ? weather.temperatureF : weather.temperatureC;
+    final tempValue = _isFahrenheit
+        ? weather.temperatureF
+        : weather.temperatureC;
     final tempUnit = _isFahrenheit ? '°F' : '°C';
 
     return Container(
@@ -1660,10 +1801,7 @@ class _RoomThermometerScreenState extends State<RoomThermometerScreen> {
             ],
           ),
           const SizedBox(height: 14),
-          Text(
-            weather.weatherEmoji,
-            style: const TextStyle(fontSize: 54),
-          ),
+          Text(weather.weatherEmoji, style: const TextStyle(fontSize: 54)),
           const SizedBox(height: 6),
           Row(
             mainAxisAlignment: MainAxisAlignment.center,
@@ -1765,7 +1903,10 @@ class _RoomThermometerScreenState extends State<RoomThermometerScreen> {
                       const SizedBox(height: 14),
                       const Text(
                         'Pilih Wilayah Cuaca',
-                        style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+                        style: TextStyle(
+                          fontSize: 17,
+                          fontWeight: FontWeight.bold,
+                        ),
                       ),
                       const SizedBox(height: 12),
 
@@ -1774,16 +1915,26 @@ class _RoomThermometerScreenState extends State<RoomThermometerScreen> {
                         leading: Container(
                           padding: const EdgeInsets.all(8),
                           decoration: BoxDecoration(
-                            color: const Color(0xFF00A8B5).withValues(alpha: 0.15),
+                            color: const Color(
+                              0xFF00A8B5,
+                            ).withValues(alpha: 0.15),
                             shape: BoxShape.circle,
                           ),
-                          child: const Icon(Icons.my_location_rounded, color: Color(0xFF00A8B5)),
+                          child: const Icon(
+                            Icons.my_location_rounded,
+                            color: Color(0xFF00A8B5),
+                          ),
                         ),
                         title: const Text(
                           'Gunakan Lokasi GPS Saya Saat Ini',
-                          style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                          style: TextStyle(
+                            fontWeight: FontWeight.bold,
+                            fontSize: 14,
+                          ),
                         ),
-                        subtitle: const Text('Deteksi otomatis koordinat & nama desa terdekat'),
+                        subtitle: const Text(
+                          'Deteksi otomatis koordinat & nama desa terdekat',
+                        ),
                         trailing: const Icon(Icons.chevron_right_rounded),
                         onTap: () {
                           Navigator.pop(context);
@@ -1795,7 +1946,8 @@ class _RoomThermometerScreenState extends State<RoomThermometerScreen> {
                       // Input Pencarian
                       TextField(
                         decoration: InputDecoration(
-                          hintText: 'Cari desa, kecamatan, kabupaten, atau provinsi...',
+                          hintText:
+                              'Cari desa, kecamatan, kabupaten, atau provinsi...',
                           prefixIcon: const Icon(Icons.search_rounded),
                           suffixIcon: searchQuery.isNotEmpty
                               ? IconButton(
@@ -1829,7 +1981,12 @@ class _RoomThermometerScreenState extends State<RoomThermometerScreen> {
                       Expanded(
                         child: ListView.separated(
                           controller: scrollController,
-                          itemCount: displayList.length + (searchQuery.trim().isNotEmpty && onlineResults == null ? 1 : 0),
+                          itemCount:
+                              displayList.length +
+                              (searchQuery.trim().isNotEmpty &&
+                                      onlineResults == null
+                                  ? 1
+                                  : 0),
                           separatorBuilder: (_, _) => const Divider(height: 1),
                           itemBuilder: (context, index) {
                             // Opsi pencarian online jika di paling bawah
@@ -1839,9 +1996,14 @@ class _RoomThermometerScreenState extends State<RoomThermometerScreen> {
                                     ? const SizedBox(
                                         width: 24,
                                         height: 24,
-                                        child: CircularProgressIndicator(strokeWidth: 2),
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 2,
+                                        ),
                                       )
-                                    : const Icon(Icons.travel_explore_rounded, color: Color(0xFF00A8B5)),
+                                    : const Icon(
+                                        Icons.travel_explore_rounded,
+                                        color: Color(0xFF00A8B5),
+                                      ),
                                 title: Text(
                                   'Cari "$searchQuery" di seluruh pelosok Indonesia...',
                                   style: const TextStyle(
@@ -1850,12 +2012,17 @@ class _RoomThermometerScreenState extends State<RoomThermometerScreen> {
                                     fontSize: 13,
                                   ),
                                 ),
-                                subtitle: const Text('Cari nama desa, dusun, kelurahan via Geocoding daring'),
+                                subtitle: const Text(
+                                  'Cari nama desa, dusun, kelurahan via Geocoding daring',
+                                ),
                                 onTap: isSearchingOnline
                                     ? null
                                     : () async {
-                                        setModalState(() => isSearchingOnline = true);
-                                        final res = await _adm4Service.searchOnline(searchQuery);
+                                        setModalState(
+                                          () => isSearchingOnline = true,
+                                        );
+                                        final res = await _adm4Service
+                                            .searchOnline(searchQuery);
                                         setModalState(() {
                                           onlineResults = res;
                                           isSearchingOnline = false;
@@ -1865,7 +2032,8 @@ class _RoomThermometerScreenState extends State<RoomThermometerScreen> {
                             }
 
                             final loc = displayList[index];
-                            final isSelected = loc.name == _selectedLocation.name &&
+                            final isSelected =
+                                loc.name == _selectedLocation.name &&
                                 loc.province == _selectedLocation.province;
 
                             return ListTile(
@@ -1873,8 +2041,8 @@ class _RoomThermometerScreenState extends State<RoomThermometerScreen> {
                                 loc.isGpsLocation
                                     ? Icons.my_location_rounded
                                     : (loc.adm4Code != null
-                                        ? Icons.verified_rounded
-                                        : Icons.location_on_outlined),
+                                          ? Icons.verified_rounded
+                                          : Icons.location_on_outlined),
                                 color: isSelected
                                     ? const Color(0xFF00A8B5)
                                     : Colors.grey,
@@ -1895,9 +2063,14 @@ class _RoomThermometerScreenState extends State<RoomThermometerScreen> {
                                   if (loc.adm4Code != null) ...[
                                     const SizedBox(width: 6),
                                     Container(
-                                      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 4,
+                                        vertical: 1,
+                                      ),
                                       decoration: BoxDecoration(
-                                        color: const Color(0xFF00A8B5).withValues(alpha: 0.15),
+                                        color: const Color(
+                                          0xFF00A8B5,
+                                        ).withValues(alpha: 0.15),
                                         borderRadius: BorderRadius.circular(4),
                                       ),
                                       child: const Text(
@@ -1968,19 +2141,29 @@ class _RoomThermometerScreenState extends State<RoomThermometerScreen> {
                 children: [
                   Row(
                     children: [
-                      const Icon(Icons.auto_mode_rounded, color: Color(0xFF00A8B5)),
+                      const Icon(
+                        Icons.auto_mode_rounded,
+                        color: Color(0xFF00A8B5),
+                      ),
                       const SizedBox(width: 8),
                       const Text(
                         'Kalibrasi Termal Fisik HP',
-                        style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                        style: TextStyle(
+                          fontWeight: FontWeight.bold,
+                          fontSize: 15,
+                        ),
                       ),
                       const Spacer(),
                       if (_thermalEstimator.profile.isCalibrated)
                         const Chip(
-                          label: Text('Terkalibrasi', style: TextStyle(fontSize: 10, color: Colors.white)),
+                          label: Text(
+                            'Terkalibrasi',
+                            style: TextStyle(fontSize: 10, color: Colors.white),
+                          ),
                           backgroundColor: Color(0xFF00A8B5),
                           padding: EdgeInsets.zero,
-                          materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          materialTapTargetSize:
+                              MaterialTapTargetSize.shrinkWrap,
                         ),
                     ],
                   ),
@@ -1988,11 +2171,11 @@ class _RoomThermometerScreenState extends State<RoomThermometerScreen> {
                   Text(
                     _thermalEstimator.profile.isCalibrated
                         ? 'Profil aktif per-perangkat: D0 = ${_thermalEstimator.profile.d0.toStringAsFixed(1)} °C, '
-                          'tau = ${_thermalEstimator.profile.tau.toStringAsFixed(0)} s, '
-                          'RMSE = ${_thermalEstimator.profile.rmse.toStringAsFixed(2)} °C. '
-                          'Akurasi target ±1,0 °C.'
+                              'tau = ${_thermalEstimator.profile.tau.toStringAsFixed(0)} s, '
+                              'RMSE = ${_thermalEstimator.profile.rmse.toStringAsFixed(2)} °C. '
+                              'Akurasi target ±1,0 °C.'
                         : 'Ponsel ini belum memiliki profil kalibrasi mandiri (menggunakan default tebakan kasar D0=3,0 °C). '
-                          'Jalankan wizard 15 menit bersama termometer referensi untuk akurasi optimal ±1,0 °C.',
+                              'Jalankan wizard 15 menit bersama termometer referensi untuk akurasi optimal ±1,0 °C.',
                     style: TextStyle(
                       fontSize: 12,
                       color: theme.colorScheme.onSurface.withValues(alpha: 0.7),
@@ -2022,7 +2205,9 @@ class _RoomThermometerScreenState extends State<RoomThermometerScreen> {
                           size: 16,
                           color: _thermalService.isLogging ? Colors.red : null,
                         ),
-                        label: Text(_thermalService.isLogging ? 'Stop CSV' : 'Rekam CSV'),
+                        label: Text(
+                          _thermalService.isLogging ? 'Stop CSV' : 'Rekam CSV',
+                        ),
                       ),
                     ],
                   ),
@@ -2033,10 +2218,15 @@ class _RoomThermometerScreenState extends State<RoomThermometerScreen> {
                         onPressed: () async {
                           await _thermalService.resetCalibrationProfile();
                           setState(() {
-                            _thermalEstimator.setProfile(const ThermalCalibrationProfile());
+                            _thermalEstimator.setProfile(
+                              const ThermalCalibrationProfile(),
+                            );
                           });
                         },
-                        child: const Text('Reset ke Pengaturan Bawaan', style: TextStyle(color: Colors.red)),
+                        child: const Text(
+                          'Reset ke Pengaturan Bawaan',
+                          style: TextStyle(color: Colors.red),
+                        ),
                       ),
                     ),
                   ],
@@ -2063,11 +2253,15 @@ class _RoomThermometerScreenState extends State<RoomThermometerScreen> {
                       const SizedBox(width: 8),
                       const Text(
                         'Kalibrasi Offset Suhu (±3.0 °C)',
-                        style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                        style: TextStyle(
+                          fontWeight: FontWeight.bold,
+                          fontSize: 15,
+                        ),
                       ),
                       const Spacer(),
                       TextButton(
-                        onPressed: () => setState(() => _calibrationOffsetC = 0.0),
+                        onPressed: () =>
+                            setState(() => _calibrationOffsetC = 0.0),
                         child: const Text('Reset'),
                       ),
                     ],
@@ -2077,7 +2271,9 @@ class _RoomThermometerScreenState extends State<RoomThermometerScreen> {
                     'suhu dengan termometer referensi di lokasi Anda.',
                     style: TextStyle(
                       fontSize: 12,
-                      color: theme.colorScheme.onSurface.withValues(alpha: 0.65),
+                      color: theme.colorScheme.onSurface.withValues(
+                        alpha: 0.65,
+                      ),
                     ),
                   ),
                   const SizedBox(height: 12),
@@ -2130,11 +2326,17 @@ class _RoomThermometerScreenState extends State<RoomThermometerScreen> {
                 children: [
                   const Row(
                     children: [
-                      Icon(Icons.notifications_active_rounded, color: Color(0xFF00A8B5)),
+                      Icon(
+                        Icons.notifications_active_rounded,
+                        color: Color(0xFF00A8B5),
+                      ),
                       SizedBox(width: 8),
                       Text(
                         'Notifikasi Cerdas Latar Belakang',
-                        style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                        style: TextStyle(
+                          fontWeight: FontWeight.bold,
+                          fontSize: 15,
+                        ),
                       ),
                     ],
                   ),
@@ -2144,7 +2346,9 @@ class _RoomThermometerScreenState extends State<RoomThermometerScreen> {
                     'hawa panas lingkungan nyata agar bebas alarm palsu.',
                     style: TextStyle(
                       fontSize: 12,
-                      color: theme.colorScheme.onSurface.withValues(alpha: 0.65),
+                      color: theme.colorScheme.onSurface.withValues(
+                        alpha: 0.65,
+                      ),
                     ),
                   ),
                   const Divider(height: 24),
@@ -2152,7 +2356,10 @@ class _RoomThermometerScreenState extends State<RoomThermometerScreen> {
                     contentPadding: EdgeInsets.zero,
                     title: const Text(
                       'Peringatan Hawa Panas (≥ 35 °C)',
-                      style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                      style: TextStyle(
+                        fontWeight: FontWeight.bold,
+                        fontSize: 14,
+                      ),
                     ),
                     subtitle: const Text(
                       'Hanya berbunyi jika hawa sekitar beneran panas. Otomatis senyap saat Anda sedang main game berat atau mengisi daya.',
@@ -2163,7 +2370,9 @@ class _RoomThermometerScreenState extends State<RoomThermometerScreen> {
                     onChanged: (val) {
                       setState(() {
                         _notificationService.updateConfig(
-                          _notificationService.config.copyWith(isThermalAlertEnabled: val),
+                          _notificationService.config.copyWith(
+                            isThermalAlertEnabled: val,
+                          ),
                         );
                       });
                     },
@@ -2172,7 +2381,10 @@ class _RoomThermometerScreenState extends State<RoomThermometerScreen> {
                     contentPadding: EdgeInsets.zero,
                     title: const Text(
                       'Peringatan Medan Magnet Kritis (> 100 µT)',
-                      style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                      style: TextStyle(
+                        fontWeight: FontWeight.bold,
+                        fontSize: 14,
+                      ),
                     ),
                     subtitle: const Text(
                       'Alarm darurat saat terdeteksi fluks magnetik sangat kuat di dekat HP (speaker besar / kabel trafo bocor).',
@@ -2183,7 +2395,9 @@ class _RoomThermometerScreenState extends State<RoomThermometerScreen> {
                     onChanged: (val) {
                       setState(() {
                         _notificationService.updateConfig(
-                          _notificationService.config.copyWith(isMagneticAlertEnabled: val),
+                          _notificationService.config.copyWith(
+                            isMagneticAlertEnabled: val,
+                          ),
                         );
                       });
                     },
@@ -2194,13 +2408,16 @@ class _RoomThermometerScreenState extends State<RoomThermometerScreen> {
                       Expanded(
                         child: OutlinedButton.icon(
                           onPressed: () async {
-                            final success = await _notificationService.triggerTestNotification(isThermal: true);
+                            final success = await _notificationService
+                                .triggerTestNotification(isThermal: true);
                             if (mounted) {
                               ScaffoldMessenger.of(context).showSnackBar(
                                 SnackBar(
-                                  content: Text(success
-                                      ? 'Notifikasi uji coba hawa panas berhasil dikirim!'
-                                      : 'Gagal mengirim notifikasi (periksa izin notifikasi HP).'),
+                                  content: Text(
+                                    success
+                                        ? 'Notifikasi uji coba hawa panas berhasil dikirim!'
+                                        : 'Gagal mengirim notifikasi (periksa izin notifikasi HP).',
+                                  ),
                                   backgroundColor: const Color(0xFF00A8B5),
                                   duration: const Duration(seconds: 2),
                                 ),
@@ -2208,7 +2425,10 @@ class _RoomThermometerScreenState extends State<RoomThermometerScreen> {
                             }
                           },
                           icon: const Icon(Icons.thermostat_rounded, size: 16),
-                          label: const Text('Tes Suhu', style: TextStyle(fontSize: 12)),
+                          label: const Text(
+                            'Tes Suhu',
+                            style: TextStyle(fontSize: 12),
+                          ),
                           style: OutlinedButton.styleFrom(
                             foregroundColor: const Color(0xFF00A8B5),
                             padding: const EdgeInsets.symmetric(vertical: 8),
@@ -2219,13 +2439,16 @@ class _RoomThermometerScreenState extends State<RoomThermometerScreen> {
                       Expanded(
                         child: OutlinedButton.icon(
                           onPressed: () async {
-                            final success = await _notificationService.triggerTestNotification(isThermal: false);
+                            final success = await _notificationService
+                                .triggerTestNotification(isThermal: false);
                             if (mounted) {
                               ScaffoldMessenger.of(context).showSnackBar(
                                 SnackBar(
-                                  content: Text(success
-                                      ? 'Notifikasi uji coba medan magnet berhasil dikirim!'
-                                      : 'Gagal mengirim notifikasi (periksa izin notifikasi HP).'),
+                                  content: Text(
+                                    success
+                                        ? 'Notifikasi uji coba medan magnet berhasil dikirim!'
+                                        : 'Gagal mengirim notifikasi (periksa izin notifikasi HP).',
+                                  ),
                                   backgroundColor: Colors.deepOrange,
                                   duration: const Duration(seconds: 2),
                                 ),
@@ -2233,7 +2456,10 @@ class _RoomThermometerScreenState extends State<RoomThermometerScreen> {
                             }
                           },
                           icon: const Icon(Icons.sensors_rounded, size: 16),
-                          label: const Text('Tes Magnet', style: TextStyle(fontSize: 12)),
+                          label: const Text(
+                            'Tes Magnet',
+                            style: TextStyle(fontSize: 12),
+                          ),
                           style: OutlinedButton.styleFrom(
                             foregroundColor: Colors.deepOrange,
                             padding: const EdgeInsets.symmetric(vertical: 8),
@@ -2249,7 +2475,9 @@ class _RoomThermometerScreenState extends State<RoomThermometerScreen> {
           const SizedBox(height: 16),
           Card(
             elevation: 0,
-            color: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.5),
+            color: theme.colorScheme.surfaceContainerHighest.withValues(
+              alpha: 0.5,
+            ),
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(18),
             ),
@@ -2260,11 +2488,17 @@ class _RoomThermometerScreenState extends State<RoomThermometerScreen> {
                 children: [
                   const Row(
                     children: [
-                      Icon(Icons.lightbulb_outline_rounded, color: Color(0xFF00A8B5)),
+                      Icon(
+                        Icons.lightbulb_outline_rounded,
+                        color: Color(0xFF00A8B5),
+                      ),
                       SizedBox(width: 8),
                       Text(
                         'Petunjuk Pengukuran Akurat',
-                        style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                        style: TextStyle(
+                          fontWeight: FontWeight.bold,
+                          fontSize: 14,
+                        ),
                       ),
                     ],
                   ),
@@ -2284,7 +2518,9 @@ class _RoomThermometerScreenState extends State<RoomThermometerScreen> {
           // Sumber Data & Lisensi Atribusi
           Card(
             elevation: 0,
-            color: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.35),
+            color: theme.colorScheme.surfaceContainerHighest.withValues(
+              alpha: 0.35,
+            ),
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(18),
             ),
@@ -2295,11 +2531,17 @@ class _RoomThermometerScreenState extends State<RoomThermometerScreen> {
                 children: [
                   const Row(
                     children: [
-                      Icon(Icons.info_outline_rounded, color: Color(0xFF00A8B5)),
+                      Icon(
+                        Icons.info_outline_rounded,
+                        color: Color(0xFF00A8B5),
+                      ),
                       SizedBox(width: 8),
                       Text(
                         'Sumber Data & Atribusi',
-                        style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                        style: TextStyle(
+                          fontWeight: FontWeight.bold,
+                          fontSize: 14,
+                        ),
                       ),
                     ],
                   ),
@@ -2353,7 +2595,7 @@ class _SpeedometerDialPainter extends CustomPainter {
 
     // 1. Gambar Busur Latar Belakang (Track)
     final trackPaint = Paint()
-      ..color = Colors.white.withValues(alpha: 0.25)
+      ..color = AppColors.cardBorder
       ..style = PaintingStyle.stroke
       ..strokeWidth = 6.0
       ..strokeCap = StrokeCap.round;
@@ -2368,11 +2610,14 @@ class _SpeedometerDialPainter extends CustomPainter {
 
     // 2. Gambar Busur Nilai Aktif
     final clampedTemp = temperatureValue.clamp(minScale, maxScale);
-    final frac = ((clampedTemp - minScale) / (maxScale - minScale)).clamp(0.0, 1.0);
+    final frac = ((clampedTemp - minScale) / (maxScale - minScale)).clamp(
+      0.0,
+      1.0,
+    );
     final activeSweep = sweepAngle * frac;
 
     final activeTrackPaint = Paint()
-      ..color = Colors.white.withValues(alpha: 0.85)
+      ..color = AppColors.lime
       ..style = PaintingStyle.stroke
       ..strokeWidth = 6.0
       ..strokeCap = StrokeCap.round;
@@ -2391,12 +2636,12 @@ class _SpeedometerDialPainter extends CustomPainter {
     final dotY = center.dy + radius * sin(indicatorAngle);
 
     final glowPaint = Paint()
-      ..color = const Color(0xFFFFA000).withValues(alpha: 0.4)
+      ..color = AppColors.lime.withValues(alpha: 0.4)
       ..style = PaintingStyle.fill;
     canvas.drawCircle(Offset(dotX, dotY), 10.0, glowPaint);
 
     final dotPaint = Paint()
-      ..color = const Color(0xFFFFA000)
+      ..color = AppColors.limeDark
       ..style = PaintingStyle.fill;
     canvas.drawCircle(Offset(dotX, dotY), 6.0, dotPaint);
 
@@ -2406,7 +2651,7 @@ class _SpeedometerDialPainter extends CustomPainter {
     labelPainter.text = TextSpan(
       text: minScale.toInt().toString(),
       style: const TextStyle(
-        color: Colors.white70,
+        color: AppColors.textSecondary,
         fontSize: 12,
         fontWeight: FontWeight.bold,
       ),
@@ -2420,7 +2665,7 @@ class _SpeedometerDialPainter extends CustomPainter {
     labelPainter.text = TextSpan(
       text: maxScale.toInt().toString(),
       style: const TextStyle(
-        color: Colors.white70,
+        color: AppColors.textSecondary,
         fontSize: 12,
         fontWeight: FontWeight.bold,
       ),
@@ -2453,18 +2698,18 @@ class _SpeedometerDialPainter extends CustomPainter {
     needlePath.close();
 
     final needlePaint = Paint()
-      ..color = Colors.white
+      ..color = AppColors.textPrimary
       ..style = PaintingStyle.fill;
     canvas.drawPath(needlePath, needlePaint);
 
     // 6. Hub Pivot Tengah Putih
     final hubPaint = Paint()
-      ..color = Colors.white
+      ..color = AppColors.textPrimary
       ..style = PaintingStyle.fill;
     canvas.drawCircle(center, 12.0, hubPaint);
 
     final hubInnerPaint = Paint()
-      ..color = const Color(0xFF00A8B5)
+      ..color = AppColors.lime
       ..style = PaintingStyle.fill;
     canvas.drawCircle(center, 5.0, hubInnerPaint);
 
@@ -2479,7 +2724,7 @@ class _SpeedometerDialPainter extends CustomPainter {
         TextSpan(
           text: displayTemp,
           style: const TextStyle(
-            color: Colors.white,
+            color: AppColors.textPrimary,
             fontSize: 42,
             fontWeight: FontWeight.w900,
             letterSpacing: -1.0,
@@ -2488,7 +2733,7 @@ class _SpeedometerDialPainter extends CustomPainter {
         TextSpan(
           text: ' $displayUnit',
           style: const TextStyle(
-            color: Colors.white70,
+            color: AppColors.textSecondary,
             fontSize: 18,
             fontWeight: FontWeight.bold,
           ),
@@ -2551,7 +2796,9 @@ class _CalibrationWizardBottomSheetState
   @override
   void initState() {
     super.initState();
-    _lastBatTemp = widget.currentBatteryTempC > 0 ? widget.currentBatteryTempC : 32.0;
+    _lastBatTemp = widget.currentBatteryTempC > 0
+        ? widget.currentBatteryTempC
+        : 32.0;
     final defaultRef = widget.outdoorWeather != null
         ? widget.outdoorWeather!.temperatureC.toStringAsFixed(1)
         : '25.0';
@@ -2570,7 +2817,9 @@ class _CalibrationWizardBottomSheetState
     final refVal = double.tryParse(_refTempController.text);
     if (refVal == null || refVal < 10.0 || refVal > 45.0) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Masukkan suhu referensi yang valid (10 - 45 °C)')),
+        const SnackBar(
+          content: Text('Masukkan suhu referensi yang valid (10 - 45 °C)'),
+        ),
       );
       return;
     }
@@ -2585,7 +2834,8 @@ class _CalibrationWizardBottomSheetState
       if (!mounted || sample.batteryTempC <= 0) return;
       _lastBatTemp = sample.batteryTempC;
       if (_startTime != null) {
-        final elapsedS = DateTime.now().difference(_startTime!).inMilliseconds / 1000.0;
+        final elapsedS =
+            DateTime.now().difference(_startTime!).inMilliseconds / 1000.0;
         _times.add(elapsedS);
         _batTemps.add(sample.batteryTempC);
         setState(() {});
@@ -2702,14 +2952,25 @@ class _CalibrationWizardBottomSheetState
             const SizedBox(height: 14),
             if (widget.outdoorWeather != null) ...[
               ActionChip(
-                avatar: const Icon(Icons.cloud_outlined, size: 16, color: Color(0xFF00A8B5)),
+                avatar: const Icon(
+                  Icons.cloud_outlined,
+                  size: 16,
+                  color: Color(0xFF00A8B5),
+                ),
                 label: Text(
                   'Gunakan Patokan Cuaca ${widget.outdoorWeather!.cityName}: ${widget.outdoorWeather!.temperatureC.toStringAsFixed(1)} °C',
-                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF00838F)),
+                  style: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.bold,
+                    color: Color(0xFF00838F),
+                  ),
                 ),
                 onPressed: () {
                   setState(() {
-                    _refTempController.text = widget.outdoorWeather!.temperatureC.toStringAsFixed(1);
+                    _refTempController.text = widget
+                        .outdoorWeather!
+                        .temperatureC
+                        .toStringAsFixed(1);
                   });
                 },
               ),
@@ -2720,7 +2981,9 @@ class _CalibrationWizardBottomSheetState
                 Expanded(
                   child: TextField(
                     controller: _refTempController,
-                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                    keyboardType: const TextInputType.numberWithOptions(
+                      decimal: true,
+                    ),
                     decoration: const InputDecoration(
                       labelText: 'Suhu Referensi Sekitar',
                       suffixText: '°C',
@@ -2732,11 +2995,19 @@ class _CalibrationWizardBottomSheetState
                 DropdownButton<int>(
                   value: _selectedDurationMinutes,
                   items: const [
-                    DropdownMenuItem(value: 15, child: Text('15 Menit (Standar)')),
-                    DropdownMenuItem(value: 10, child: Text('10 Menit (Cepat)')),
+                    DropdownMenuItem(
+                      value: 15,
+                      child: Text('15 Menit (Standar)'),
+                    ),
+                    DropdownMenuItem(
+                      value: 10,
+                      child: Text('10 Menit (Cepat)'),
+                    ),
                   ],
                   onChanged: (val) {
-                    if (val != null) setState(() => _selectedDurationMinutes = val);
+                    if (val != null) {
+                      setState(() => _selectedDurationMinutes = val);
+                    }
                   },
                 ),
               ],
@@ -2752,7 +3023,9 @@ class _CalibrationWizardBottomSheetState
                   backgroundColor: const Color(0xFF00A8B5),
                   foregroundColor: Colors.white,
                   padding: const EdgeInsets.symmetric(vertical: 14),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
                 ),
               ),
             ),
@@ -2772,7 +3045,10 @@ class _CalibrationWizardBottomSheetState
                   ),
                   Text(
                     'Sampel terkumpul: ${_batTemps.length} · Baterai saat ini: ${_lastBatTemp.toStringAsFixed(1)} °C',
-                    style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w500),
+                    style: const TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w500,
+                    ),
                   ),
                   const SizedBox(height: 14),
                   LinearProgressIndicator(

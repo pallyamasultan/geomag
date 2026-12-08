@@ -1,12 +1,17 @@
 import 'dart:async';
 import 'dart:math';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import '../database/app_database.dart';
 import '../models/magnetometer_sample.dart';
 import '../services/ellipsoid_calibration_service.dart';
 import '../services/magnetometer_service.dart';
 import '../services/sphere_coverage_tracker.dart';
+import '../theme/app_colors.dart';
+import '../widgets/app_bottom_nav.dart';
+import '../widgets/app_card.dart';
+import '../widgets/app_drawer.dart';
+import '../widgets/app_header.dart';
 
 /// Painter visualisasi bola orientasi 3D dan sektor cakupan.
 class SphereCoveragePainter extends CustomPainter {
@@ -103,11 +108,15 @@ class SphereCoveragePainter extends CustomPainter {
       final dotRadius = isFront ? 9.0 : 5.0;
 
       final pointerPaint = Paint()
-        ..color = isFront ? Colors.amberAccent : Colors.amber.withValues(alpha: 0.4)
+        ..color = isFront
+            ? Colors.amberAccent
+            : Colors.amber.withValues(alpha: 0.4)
         ..style = PaintingStyle.fill;
 
       final glowPaint = Paint()
-        ..color = (isFront ? Colors.amberAccent : Colors.amber).withValues(alpha: 0.3)
+        ..color = (isFront ? Colors.amberAccent : Colors.amber).withValues(
+          alpha: 0.3,
+        )
         ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 8);
 
       canvas.drawCircle(Offset(px, py), dotRadius + 4, glowPaint);
@@ -310,9 +319,14 @@ class _CalibrationScreenState extends State<CalibrationScreen> {
         coverage >= 45.0 && sampleCount >= widget.minSamples;
 
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('Kalibrasi Magnetometer'),
-        centerTitle: true,
+      drawer: AppDrawer(
+        current: AppDrawerPage.kalibrasi,
+        database: _database,
+        service: _magService,
+      ),
+      appBar: AppHeader(
+        title: 'Kalibrasi Angka 8',
+        subtitle: 'Koreksi Distorsi Ellipsoid',
         actions: [
           IconButton(
             icon: const Icon(Icons.refresh),
@@ -326,97 +340,121 @@ class _CalibrationScreenState extends State<CalibrationScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            // Card Panduan
-            Card(
-              elevation: 2,
-              child: Padding(
-                padding: const EdgeInsets.all(14),
-                child: Row(
-                  children: [
-                    Icon(
-                      Icons.screen_rotation_outlined,
-                      size: 32,
-                      color: Theme.of(context).colorScheme.primary,
-                    ),
-                    const SizedBox(width: 12),
-                    const Expanded(
-                      child: Text(
-                        'Putar HP perlahan ke segala arah membentuk bola di udara hingga seluruh sektor terisi penuh.',
-                        style: TextStyle(fontSize: 13, height: 1.4),
+            // Kartu utama Figma: lingkaran hitam + infinity lime.
+            AppCard(
+              padding: const EdgeInsets.all(18),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Container(
+                    height: 190,
+                    decoration: BoxDecoration(
+                      color: AppColors.black,
+                      borderRadius: BorderRadius.circular(
+                        AppRadius.card * 0.75,
                       ),
                     ),
-                  ],
-                ),
-              ),
-            ),
-            const SizedBox(height: 16),
-
-            // Visualisasi Bola Orientasi
-            Center(
-              child: SizedBox(
-                width: 240,
-                height: 240,
-                child: CustomPaint(
-                  painter: SphereCoveragePainter(
-                    tracker: _tracker,
-                    currentUx: _currentUx,
-                    currentUy: _currentUy,
-                    currentUz: _currentUz,
-                  ),
-                ),
-              ),
-            ),
-            const SizedBox(height: 16),
-
-            // Status Cakupan dan Progress
-            Card(
-              child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: Column(
-                  children: [
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    child: Stack(
+                      alignment: Alignment.center,
                       children: [
-                        const Text(
-                          'Cakupan Orientasi 3D:',
-                          style: TextStyle(fontWeight: FontWeight.bold),
+                        CustomPaint(
+                          size: const Size(150, 150),
+                          painter: _InfinityOrbitPainter(),
                         ),
-                        Text(
-                          '${coverage.toStringAsFixed(1)}% ($coveredCount/$totalCount sektor)',
+                        const Text(
+                          '∞',
                           style: TextStyle(
-                            fontWeight: FontWeight.bold,
-                            color: coverage >= 70.0
-                                ? Colors.green
-                                : (coverage >= 40.0
-                                    ? Colors.orange
-                                    : Colors.red),
+                            color: AppColors.lime,
+                            fontSize: 58,
+                            fontWeight: FontWeight.w300,
+                            height: 1,
                           ),
                         ),
                       ],
                     ),
-                    const SizedBox(height: 8),
-                    LinearProgressIndicator(
-                      value: coverage / 100.0,
-                      backgroundColor: Colors.grey.shade300,
-                      valueColor: AlwaysStoppedAnimation<Color>(
-                        coverage >= 70.0 ? Colors.green : Colors.orange,
-                      ),
-                      minHeight: 8,
+                  ),
+                  const SizedBox(height: 14),
+                  const Text(
+                    'Putar HP Pola Angka 8',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.w700,
+                      color: AppColors.textPrimary,
                     ),
-                    const SizedBox(height: 12),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        const Text('Jumlah Titik Sampel:'),
-                        Text(
-                          '$sampleCount / ${widget.minSamples}',
-                          style: const TextStyle(fontWeight: FontWeight.bold),
+                  ),
+                  const SizedBox(height: 6),
+                  const Text(
+                    'Gerakkan perangkat perlahan membentuk angka delapan di udara '
+                    'selama 10 detik agar sensor membaca seluruh kuadran 3D.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      height: 1.45,
+                      color: AppColors.textSecondary,
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Flexible(
+                        child: Text(
+                          'Cakupan Sampel Vektor ${coverage.toStringAsFixed(0)}%'
+                          '${_coverageQuality(coverage).isEmpty ? '' : ' (${_coverageQuality(coverage)})'}',
+                          style: const TextStyle(
+                            fontWeight: FontWeight.w700,
+                            fontSize: 12.5,
+                            color: AppColors.textPrimary,
+                          ),
                         ),
-                      ],
+                      ),
+                      Text(
+                        '$coveredCount/$totalCount',
+                        style: const TextStyle(
+                          fontSize: 11,
+                          color: AppColors.textSecondary,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  LinearProgressIndicator(
+                    value: (coverage / 100.0).clamp(0.0, 1.0),
+                    backgroundColor: AppColors.cardBorder,
+                    valueColor: const AlwaysStoppedAnimation<Color>(
+                      AppColors.lime,
                     ),
-                  ],
-                ),
+                    minHeight: 10,
+                    borderRadius: BorderRadius.circular(AppRadius.pill),
+                  ),
+                ],
               ),
+            ),
+            const SizedBox(height: 12),
+
+            Row(
+              children: [
+                Expanded(
+                  child: _buildCalibrationMiniCard(
+                    title:
+                        'Residual Error RMS ${_formatResidualMicroT(_calibrationResult?.residualNt)} µT',
+                    subtitle: 'Presisi',
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: _buildCalibrationMiniCard(
+                    title: _calibrationResult == null
+                        ? 'Kualitas Fitting Belum Tersedia'
+                        : 'Kualitas Fitting Optimal (Layak)',
+                    subtitle: _calibrationResult == null
+                        ? 'Menunggu kalibrasi'
+                        : '3x3 Matrix',
+                    highlight: _calibrationResult != null,
+                  ),
+                ),
+              ],
             ),
             const SizedBox(height: 16),
 
@@ -434,7 +472,41 @@ class _CalibrationScreenState extends State<CalibrationScreen> {
                 ),
               ),
 
-            // Tombol Hitung Kalibrasi
+            if (_recordedPoints.isNotEmpty) ...[
+              AppCard(
+                padding: const EdgeInsets.all(12),
+                child: Column(
+                  children: [
+                    const Text(
+                      'Cakupan Orientasi 3D',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        color: AppColors.textPrimary,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Center(
+                      child: SizedBox(
+                        width: 200,
+                        height: 200,
+                        child: CustomPaint(
+                          painter: SphereCoveragePainter(
+                            tracker: _tracker,
+                            currentUx: _currentUx,
+                            currentUy: _currentUy,
+                            currentUz: _currentUz,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 12),
+            ],
+
+            // Tombol lime besar Figma. Saat hasil siap, menerapkan/menyimpan matriks.
             ElevatedButton.icon(
               icon: _isCalibrating
                   ? const SizedBox(
@@ -442,23 +514,60 @@ class _CalibrationScreenState extends State<CalibrationScreen> {
                       height: 18,
                       child: CircularProgressIndicator(strokeWidth: 2),
                     )
-                  : const Icon(Icons.calculate_outlined),
+                  : const Icon(Icons.auto_fix_high_outlined),
               label: Text(
                 _isCalibrating
                     ? 'Menghitung Kalibrasi...'
-                    : (isReadyToCalibrate
-                        ? 'Hitung Kalibrasi Ellipsoid'
-                        : 'Sampel / Cakupan Belum Cukup'),
+                    : 'Terapkan Matriks Koreksi',
               ),
               style: ElevatedButton.styleFrom(
-                padding: const EdgeInsets.symmetric(vertical: 14),
-                backgroundColor:
-                    isReadyToCalibrate ? Colors.indigo : Colors.grey.shade400,
-                foregroundColor: Colors.white,
+                padding: const EdgeInsets.symmetric(vertical: 17),
+                minimumSize: const Size.fromHeight(56),
               ),
-              onPressed:
-                  (_isCalibrating || !isReadyToCalibrate) ? null : _runCalibration,
+              onPressed: _isCalibrating
+                  ? null
+                  : (_calibrationResult == null
+                        ? (isReadyToCalibrate ? _runCalibration : null)
+                        : (_isSaved ? null : _saveCalibration)),
             ),
+            if (_calibrationResult == null && !isReadyToCalibrate) ...[
+              const SizedBox(height: 6),
+              const Text(
+                'Sampel / Cakupan Belum Cukup',
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 11, color: AppColors.textSecondary),
+              ),
+            ],
+
+            // Kartu bawah Figma + rincian kalibrasi existing.
+            if (_calibrationResult != null) ...[
+              const SizedBox(height: 12),
+              AppCard(
+                color: AppColors.limePill,
+                borderColor: AppColors.limeDark.withValues(alpha: 0.25),
+                padding: const EdgeInsets.all(14),
+                child: const Row(
+                  children: [
+                    Icon(
+                      Icons.check_circle,
+                      size: 20,
+                      color: AppColors.limeDark,
+                    ),
+                    SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        '✓ Koreksi Hard & Soft Iron Siap — 3x3 Matrix',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w700,
+                          fontSize: 13,
+                          color: AppColors.limeDark,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
 
             // Hasil Kalibrasi
             if (_calibrationResult != null) ...[
@@ -516,8 +625,9 @@ class _CalibrationScreenState extends State<CalibrationScreen> {
                                 : 'Simpan Profil Kalibrasi ke Database',
                           ),
                           style: ElevatedButton.styleFrom(
-                            backgroundColor:
-                                _isSaved ? Colors.green : Colors.teal.shade700,
+                            backgroundColor: _isSaved
+                                ? Colors.green
+                                : Colors.teal.shade700,
                             foregroundColor: Colors.white,
                           ),
                           onPressed: _isSaved ? null : _saveCalibration,
@@ -531,7 +641,62 @@ class _CalibrationScreenState extends State<CalibrationScreen> {
           ],
         ),
       ),
+      bottomNavigationBar: AppBottomNav(
+        current: AppNavTab.menu,
+        database: _database,
+        service: _magService,
+      ),
     );
+  }
+
+  Widget _buildCalibrationMiniCard({
+    required String title,
+    required String subtitle,
+    bool highlight = false,
+  }) {
+    return AppCard(
+      color: highlight ? AppColors.limePill : AppColors.card,
+      borderColor: highlight
+          ? AppColors.limeDark.withValues(alpha: 0.25)
+          : AppColors.cardBorder,
+      padding: const EdgeInsets.all(12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            title,
+            maxLines: 3,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
+              color: highlight ? AppColors.limeDark : AppColors.textPrimary,
+              height: 1.3,
+            ),
+          ),
+          const SizedBox(height: 5),
+          Text(
+            subtitle,
+            style: const TextStyle(
+              fontSize: 10.5,
+              color: AppColors.textSecondary,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  String _coverageQuality(double coverage) {
+    if (coverage >= 88.0) return 'Sangat Baik';
+    if (coverage >= 70.0) return 'Baik';
+    if (coverage >= 45.0) return 'Cukup';
+    return 'Perlu diisi';
+  }
+
+  String _formatResidualMicroT(double? residualNt) {
+    if (residualNt == null) return '—';
+    return (residualNt / 1000.0).toStringAsFixed(3);
   }
 
   Widget _buildMetricRow(String label, String value) {
@@ -549,4 +714,37 @@ class _CalibrationScreenState extends State<CalibrationScreen> {
       ),
     );
   }
+}
+
+/// Orbit kecil di belakang ikon infinity kartu kalibrasi.
+class _InfinityOrbitPainter extends CustomPainter {
+  @override
+  void paint(Canvas canvas, Size size) {
+    final center = Offset(size.width / 2, size.height / 2);
+    final radius = min(size.width, size.height) / 2 - 4;
+    final paint = Paint()
+      ..color = AppColors.lime.withValues(alpha: 0.45)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.4;
+
+    canvas.drawCircle(center, radius, paint);
+    canvas.drawCircle(center, radius * 0.58, paint);
+    canvas.drawArc(
+      Rect.fromCircle(center: center, radius: radius * 0.82),
+      0.4,
+      pi * 0.9,
+      false,
+      paint,
+    );
+    canvas.drawArc(
+      Rect.fromCircle(center: center, radius: radius * 0.82),
+      pi + 0.4,
+      pi * 0.9,
+      false,
+      paint,
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }

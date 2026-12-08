@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:geomag/models/magnetometer_sample.dart';
 import 'package:geomag/models/sensor_info.dart';
@@ -15,10 +15,10 @@ class MockMagnetometerService extends MagnetometerService {
 
   @override
   Future<SensorInfo> getSensorInfo() async => const SensorInfo(
-        available: true,
-        isUncalibrated: true,
-        name: 'AK09918 Uncalibrated',
-      );
+    available: true,
+    isUncalibrated: true,
+    name: 'AK09918 Uncalibrated',
+  );
 
   void emitSample(MagnetometerSample sample) {
     _controller.add(sample);
@@ -43,44 +43,43 @@ void main() {
       mockService.close();
     });
 
-    testWidgets('Merender tampilan awal termometer mirip rujukan dengan Dial Meter dan kartu metrik',
-        (tester) async {
+    testWidgets(
+      'Merender tampilan awal termometer mirip rujukan dengan Dial Meter dan kartu metrik',
+      (tester) async {
+        await tester.pumpWidget(
+          MaterialApp(home: RoomThermometerScreen(service: mockService)),
+        );
+        await tester.pumpAndSettle();
+
+        // Memeriksa judul AppBar (ikon mahkota/badge dihapus agar AppBar bersih)
+        expect(find.text('Termometer'), findsOneWidget);
+        expect(find.byIcon(Icons.workspace_premium_rounded), findsNothing);
+
+        // Memeriksa toggle unit
+        expect(find.text('°C'), findsWidgets);
+        expect(find.text('°F'), findsWidgets);
+
+        // Memeriksa dial card 'Suhu Sekitar'
+        expect(find.text('Suhu Sekitar'), findsWidgets);
+        expect(find.text('Analisis Suhu'), findsOneWidget);
+
+        // Memeriksa 4 kartu metrik utama
+        expect(find.text('Panas Perangkat'), findsOneWidget);
+        expect(find.text('Baterai'), findsOneWidget);
+        expect(find.text('Kualitas Udara'), findsOneWidget);
+        expect(find.text('Radar Cuaca'), findsOneWidget);
+
+        // Memeriksa Bottom Navigation Bar
+        expect(find.text('Cuaca Wilayah'), findsOneWidget);
+        expect(find.text('Pengaturan'), findsOneWidget);
+      },
+    );
+
+    testWidgets('Banner peringatan muncul saat suhu baterai tinggi (Panas)', (
+      tester,
+    ) async {
       await tester.pumpWidget(
-        MaterialApp(
-          home: RoomThermometerScreen(service: mockService),
-        ),
-      );
-      await tester.pumpAndSettle();
-
-      // Memeriksa judul AppBar (ikon mahkota/badge dihapus agar AppBar bersih)
-      expect(find.text('Termometer'), findsOneWidget);
-      expect(find.byIcon(Icons.workspace_premium_rounded), findsNothing);
-
-      // Memeriksa toggle unit
-      expect(find.text('°C'), findsWidgets);
-      expect(find.text('°F'), findsWidgets);
-
-      // Memeriksa dial card 'Suhu Sekitar'
-      expect(find.text('Suhu Sekitar'), findsWidgets);
-      expect(find.text('Analisis Suhu'), findsOneWidget);
-
-      // Memeriksa 4 kartu metrik utama
-      expect(find.text('Panas Perangkat'), findsOneWidget);
-      expect(find.text('Baterai'), findsOneWidget);
-      expect(find.text('Kualitas Udara'), findsOneWidget);
-      expect(find.text('Radar Cuaca'), findsOneWidget);
-
-      // Memeriksa Bottom Navigation Bar
-      expect(find.text('Cuaca Wilayah'), findsOneWidget);
-      expect(find.text('Pengaturan'), findsOneWidget);
-    });
-
-    testWidgets('Banner peringatan muncul saat suhu baterai tinggi (Panas)',
-        (tester) async {
-      await tester.pumpWidget(
-        MaterialApp(
-          home: RoomThermometerScreen(service: mockService),
-        ),
+        MaterialApp(home: RoomThermometerScreen(service: mockService)),
       );
       await tester.pumpAndSettle();
 
@@ -105,18 +104,19 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(
-        find.text('Perangkat Anda panas. Biarkan dingin sejenak agar pembacaan lebih akurat.'),
+        find.text(
+          'Perangkat Anda panas. Biarkan dingin sejenak agar pembacaan lebih akurat.',
+        ),
         findsOneWidget,
       );
       expect(find.text('Panas'), findsWidgets);
     });
 
-    testWidgets('Toggle unit °C ke °F memperbarui pembacaan satuan',
-        (tester) async {
+    testWidgets('Toggle unit °C ke °F memperbarui pembacaan satuan', (
+      tester,
+    ) async {
       await tester.pumpWidget(
-        MaterialApp(
-          home: RoomThermometerScreen(service: mockService),
-        ),
+        MaterialApp(home: RoomThermometerScreen(service: mockService)),
       );
       await tester.pumpAndSettle();
 
@@ -135,67 +135,68 @@ void main() {
       expect(find.text('°C'), findsWidgets);
     });
 
-    testWidgets('Pindah ke tab Cuaca Wilayah dan membuka pemilih wilayah adm4/GPS',
-        (tester) async {
-      await tester.pumpWidget(
-        MaterialApp(
-          home: RoomThermometerScreen(service: mockService),
-        ),
-      );
-      await tester.pumpAndSettle();
+    testWidgets(
+      'Pindah ke tab Cuaca Wilayah dan membuka pemilih wilayah adm4/GPS',
+      (tester) async {
+        await tester.pumpWidget(
+          MaterialApp(home: RoomThermometerScreen(service: mockService)),
+        );
+        await tester.pumpAndSettle();
 
-      // Pindah ke tab Cuaca Wilayah
-      await tester.tap(find.text('Cuaca Wilayah'));
-      await tester.pumpAndSettle();
+        // Pindah ke tab Cuaca Wilayah
+        await tester.tap(find.text('Cuaca Wilayah'));
+        await tester.pumpAndSettle();
 
-      // Memeriksa elemen lokasi bawaan (Cimalaka, Sumedang)
-      expect(find.text('Cimalaka'), findsWidgets);
-      expect(find.text('Cari'), findsOneWidget);
+        // Memeriksa elemen lokasi bawaan (Cimalaka, Sumedang)
+        expect(find.text('Cimalaka'), findsWidgets);
+        expect(find.text('Cari'), findsOneWidget);
 
-      // Ketuk tombol Cari
-      await tester.tap(find.text('Cari'));
-      await tester.pumpAndSettle();
+        // Ketuk tombol Cari
+        await tester.tap(find.text('Cari'));
+        await tester.pumpAndSettle();
 
-      // Memeriksa modal dialog daftar wilayah muncul
-      expect(find.text('Pilih Wilayah Cuaca'), findsOneWidget);
-      expect(find.text('Gunakan Lokasi GPS Saya Saat Ini'), findsOneWidget);
-      expect(find.text('Sumedang Utara'), findsOneWidget);
+        // Memeriksa modal dialog daftar wilayah muncul
+        expect(find.text('Pilih Wilayah Cuaca'), findsOneWidget);
+        expect(find.text('Gunakan Lokasi GPS Saya Saat Ini'), findsOneWidget);
+        expect(find.text('Sumedang Utara'), findsOneWidget);
 
-      // Pilih Sumedang Utara
-      await tester.tap(find.text('Sumedang Utara'));
-      await tester.pumpAndSettle();
+        // Pilih Sumedang Utara
+        await tester.tap(find.text('Sumedang Utara'));
+        await tester.pumpAndSettle();
 
-      expect(find.text('Sumedang Utara'), findsWidgets);
-    });
+        expect(find.text('Sumedang Utara'), findsWidgets);
+      },
+    );
 
-    testWidgets('Pindah ke tab Pengaturan dan menampilkan kalibrasi termal serta atribusi',
-        (tester) async {
-      await tester.pumpWidget(
-        MaterialApp(
-          home: RoomThermometerScreen(service: mockService),
-        ),
-      );
-      await tester.pumpAndSettle();
+    testWidgets(
+      'Pindah ke tab Pengaturan dan menampilkan kalibrasi termal serta atribusi',
+      (tester) async {
+        await tester.pumpWidget(
+          MaterialApp(home: RoomThermometerScreen(service: mockService)),
+        );
+        await tester.pumpAndSettle();
 
-      // Pindah ke tab Pengaturan
-      await tester.tap(find.text('Pengaturan'));
-      await tester.pumpAndSettle();
+        // Pindah ke tab Pengaturan
+        await tester.tap(find.text('Pengaturan'));
+        await tester.pumpAndSettle();
 
-      expect(find.text('Kalibrasi Termal Fisik HP'), findsOneWidget);
-      expect(find.text('Kalibrasi Offset Suhu (±3.0 °C)'), findsOneWidget);
-      expect(find.text('Notifikasi Cerdas Latar Belakang'), findsOneWidget);
-      expect(find.text('Peringatan Hawa Panas (≥ 35 °C)'), findsOneWidget);
-      expect(find.text('Peringatan Medan Magnet Kritis (> 100 µT)'), findsOneWidget);
-      expect(find.text('Tes Suhu'), findsOneWidget);
-      expect(find.text('Tes Magnet'), findsOneWidget);
-      expect(find.text('Reset'), findsOneWidget);
-    });
+        expect(find.text('Kalibrasi Termal Fisik HP'), findsOneWidget);
+        expect(find.text('Kalibrasi Offset Suhu (±3.0 °C)'), findsOneWidget);
+        expect(find.text('Notifikasi Cerdas Latar Belakang'), findsOneWidget);
+        expect(find.text('Peringatan Hawa Panas (≥ 35 °C)'), findsOneWidget);
+        expect(
+          find.text('Peringatan Medan Magnet Kritis (> 100 µT)'),
+          findsOneWidget,
+        );
+        expect(find.text('Tes Suhu'), findsOneWidget);
+        expect(find.text('Tes Magnet'), findsOneWidget);
+        expect(find.text('Reset'), findsOneWidget);
+      },
+    );
 
     testWidgets('Membuka modal Analisis Suhu', (tester) async {
       await tester.pumpWidget(
-        MaterialApp(
-          home: RoomThermometerScreen(service: mockService),
-        ),
+        MaterialApp(home: RoomThermometerScreen(service: mockService)),
       );
       await tester.pumpAndSettle();
 
@@ -210,26 +211,27 @@ void main() {
       expect(find.text('Suhu Sekitar Terestimasi'), findsOneWidget);
     });
 
-    testWidgets('Banner Penyesuaian Otomatis Cuaca muncul dan dapat diselaraskan', (tester) async {
-      await tester.pumpWidget(
-        MaterialApp(
-          home: RoomThermometerScreen(service: mockService),
-        ),
-      );
-      await tester.pumpAndSettle();
+    testWidgets(
+      'Banner Penyesuaian Otomatis Cuaca muncul dan dapat diselaraskan',
+      (tester) async {
+        await tester.pumpWidget(
+          MaterialApp(home: RoomThermometerScreen(service: mockService)),
+        );
+        await tester.pumpAndSettle();
 
-      // Memeriksa banner patokan cuaca muncul
-      expect(find.textContaining('Patokan Cuaca'), findsOneWidget);
+        // Memeriksa banner patokan cuaca muncul
+        expect(find.textContaining('Patokan Cuaca'), findsOneWidget);
 
-      // Mengetuk tombol Sinkron/Sesuaikan
-      final syncButton = find.byIcon(Icons.sync_rounded).first;
-      await tester.ensureVisible(syncButton);
-      await tester.pumpAndSettle();
-      await tester.tap(syncButton);
-      await tester.pumpAndSettle();
+        // Mengetuk tombol Sinkron/Sesuaikan
+        final syncButton = find.byIcon(Icons.sync_rounded).first;
+        await tester.ensureVisible(syncButton);
+        await tester.pumpAndSettle();
+        await tester.tap(syncButton);
+        await tester.pumpAndSettle();
 
-      // SnackBar konfirmasi muncul
-      expect(find.textContaining('berhasil diselaraskan'), findsOneWidget);
-    });
+        // SnackBar konfirmasi muncul
+        expect(find.textContaining('berhasil diselaraskan'), findsOneWidget);
+      },
+    );
   });
 }

@@ -1,6 +1,8 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
+import 'app_route_observer.dart';
 import 'screens/home_screen.dart';
+import 'theme/app_theme.dart';
 
 void main() {
   runApp(const GeoMagApp());
@@ -14,20 +16,9 @@ class GeoMagApp extends StatelessWidget {
     return MaterialApp(
       title: 'GeoMag',
       debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(
-          seedColor: const Color(0xFF1B5E20),
-          brightness: Brightness.light,
-        ),
-        useMaterial3: true,
-      ),
-      darkTheme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(
-          seedColor: const Color(0xFF1B5E20),
-          brightness: Brightness.dark,
-        ),
-        useMaterial3: true,
-      ),
+      theme: AppTheme.light,
+      themeMode: ThemeMode.light, // Dark mode tidak dikerjakan di Batch 1.
+      navigatorObservers: <NavigatorObserver>[appRouteObserver],
       home: const HomeScreen(),
     );
   }

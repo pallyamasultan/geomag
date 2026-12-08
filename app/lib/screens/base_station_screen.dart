@@ -2,21 +2,23 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:drift/drift.dart' hide Column;
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../database/app_database.dart';
 import '../services/base_station_service.dart';
 import '../services/magnetometer_service.dart';
+import '../theme/app_theme.dart';
+import '../widgets/app_bottom_nav.dart';
+import '../widgets/app_card.dart';
+import '../widgets/app_drawer.dart';
+import '../widgets/app_header.dart';
 
 /// Painter untuk visualisasi grafik time-series kurva variasi harian (drift curve).
 class DriftCurvePainter extends CustomPainter {
   final List<BaseDriftPoint> points;
   final double? baselineFieldNt;
 
-  const DriftCurvePainter({
-    required this.points,
-    this.baselineFieldNt,
-  });
+  const DriftCurvePainter({required this.points, this.baselineFieldNt});
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -26,7 +28,10 @@ class DriftCurvePainter extends CustomPainter {
     final bgPaint = Paint()
       ..color = const Color(0xFF0F172A)
       ..style = PaintingStyle.fill;
-    canvas.drawRRect(RRect.fromRectAndRadius(rect, const Radius.circular(8)), bgPaint);
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(rect, const Radius.circular(8)),
+      bgPaint,
+    );
 
     if (points.length < 2) {
       final textPainter = TextPainter(
@@ -38,7 +43,10 @@ class DriftCurvePainter extends CustomPainter {
       )..layout();
       textPainter.paint(
         canvas,
-        Offset((size.width - textPainter.width) / 2, (size.height - textPainter.height) / 2),
+        Offset(
+          (size.width - textPainter.width) / 2,
+          (size.height - textPainter.height) / 2,
+        ),
       );
       return;
     }
@@ -64,7 +72,9 @@ class DriftCurvePainter extends CustomPainter {
     final drawHeight = size.height - 2 * paddingV;
 
     // Garis baseline 0 nT
-    final zeroY = paddingV + drawHeight * (1.0 - (0.0 - minDelta) / (maxDelta - minDelta));
+    final zeroY =
+        paddingV +
+        drawHeight * (1.0 - (0.0 - minDelta) / (maxDelta - minDelta));
     if (zeroY >= paddingV && zeroY <= size.height - paddingV) {
       final zeroPaint = Paint()
         ..color = Colors.white24
@@ -100,7 +110,8 @@ class DriftCurvePainter extends CustomPainter {
     // Titik terkini
     final lastPoint = points.last;
     final lastX = size.width - paddingH;
-    final lastYNorm = (lastPoint.relativeDeltaNt - minDelta) / (maxDelta - minDelta);
+    final lastYNorm =
+        (lastPoint.relativeDeltaNt - minDelta) / (maxDelta - minDelta);
     final lastY = paddingV + drawHeight * (1.0 - lastYNorm);
 
     final dotPaint = Paint()
@@ -154,9 +165,15 @@ class _BaseStationScreenState extends State<BaseStationScreen> {
   late final AppDatabase _database;
   late final BaseStationService _baseService;
 
-  final TextEditingController _surveyNameController = TextEditingController(text: 'Base Station Harian');
-  final TextEditingController _latController = TextEditingController(text: '-6.208800');
-  final TextEditingController _lonController = TextEditingController(text: '106.845600');
+  final TextEditingController _surveyNameController = TextEditingController(
+    text: 'Base Station Harian',
+  );
+  final TextEditingController _latController = TextEditingController(
+    text: '-6.208800',
+  );
+  final TextEditingController _lonController = TextEditingController(
+    text: '106.845600',
+  );
 
   Timer? _uiRefreshTimer;
   Duration _elapsed = Duration.zero;
@@ -167,7 +184,8 @@ class _BaseStationScreenState extends State<BaseStationScreen> {
     super.initState();
     _magService = widget.service ?? MagnetometerService();
     _database = widget.database ?? AppDatabase();
-    _baseService = widget.baseStationService ??
+    _baseService =
+        widget.baseStationService ??
         BaseStationService(
           database: _database,
           magnetometerService: _magService,
@@ -271,7 +289,8 @@ class _BaseStationScreenState extends State<BaseStationScreen> {
   Future<void> _exportCsv() async {
     try {
       final now = DateTime.now();
-      final path = '${Directory.systemTemp.path}/geomag_base_${now.millisecondsSinceEpoch}.csv';
+      final path =
+          '${Directory.systemTemp.path}/geomag_base_${now.millisecondsSinceEpoch}.csv';
       final lat = double.tryParse(_latController.text);
       final lon = double.tryParse(_lonController.text);
 
@@ -305,6 +324,11 @@ class _BaseStationScreenState extends State<BaseStationScreen> {
     }
   }
 
+  String _formatSigned(double v) {
+    final s = v.abs().toStringAsFixed(0);
+    return v >= 0 ? '+$s' : '-$s';
+  }
+
   String _formatDuration(Duration d) {
     final hours = d.inHours.toString().padLeft(2, '0');
     final minutes = (d.inMinutes % 60).toString().padLeft(2, '0');
@@ -317,104 +341,175 @@ class _BaseStationScreenState extends State<BaseStationScreen> {
     final isRec = _baseService.isRecording;
     final points = _baseService.driftPoints;
 
+    final baseline = _baseService.baselineFieldNt;
+    final latestDriftNt = points.isNotEmpty
+        ? points.last.relativeDeltaNt
+        : null;
+    final variationNt =
+        latestDriftNt ??
+        (baseline == null ? null : _baseService.meanFieldNt - baseline);
+    final hasFieldData = _baseService.totalRecordedCount > 0;
+    final elapsedSeconds = _elapsed.inMilliseconds / 1000.0;
+    final sampleIntervalSeconds =
+        _baseService.totalRecordedCount > 0 && elapsedSeconds > 0.0
+        ? elapsedSeconds / _baseService.totalRecordedCount
+        : null;
+
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('Mode Base Station'),
-        centerTitle: true,
+      drawer: AppDrawer(
+        current: AppDrawerPage.base,
+        database: _database,
+        service: _magService,
+      ),
+      appBar: const AppHeader(
+        title: 'Stasiun Pangkalan (Base)',
+        subtitle: 'Perekaman Variasi Harian',
       ),
       body: SingleChildScrollView(
         padding: const EdgeInsets.all(16),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            // Status Header Card
-            Card(
-              color: isRec ? Colors.red.shade900 : Colors.blueGrey.shade800,
-              child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: Row(
-                  children: [
-                    Icon(
-                      isRec ? Icons.radio_button_checked : Icons.radio_button_off,
-                      color: isRec ? Colors.redAccent : Colors.white60,
-                      size: 28,
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            isRec ? 'SEDANG MEREKAM BASE STATION' : 'BASE STATION STANDBY',
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontWeight: FontWeight.bold,
-                              fontSize: 14,
-                            ),
+            // Kartu Status Base Station Figma.
+            AppCard(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          'Status Base Station',
+                          style: const TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.w700,
+                            color: AppColors.textPrimary,
                           ),
-                          Text(
-                            isRec
-                                ? 'Durasi: ${_formatDuration(_elapsed)}'
-                                : 'Tekan tombol di bawah untuk mulai sesi acuan harian',
-                            style: const TextStyle(color: Colors.white70, fontSize: 12),
-                          ),
-                        ],
+                        ),
                       ),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: isRec
+                              ? AppColors.limePill
+                              : AppColors.cardBorder.withValues(alpha: 0.45),
+                          borderRadius: BorderRadius.circular(AppRadius.pill),
+                        ),
+                        child: Text(
+                          isRec ? '● Merekam Aktif' : '● Standby',
+                          style: TextStyle(
+                            color: isRec
+                                ? AppColors.limeDark
+                                : AppColors.textSecondary,
+                            fontWeight: FontWeight.w700,
+                            fontSize: 11,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 14),
+                  Text(
+                    hasFieldData
+                        ? '${_baseService.meanFieldNt.toStringAsFixed(0)} nT'
+                        : '—',
+                    style: AppTypography.number(
+                      fontSize: 34,
+                      fontWeight: FontWeight.w700,
+                      color: AppColors.textPrimary,
                     ),
-                  ],
-                ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    variationNt == null
+                        ? 'Variasi Diurnal: — dari Baseline'
+                        : 'Variasi Diurnal: ${_formatSigned(variationNt)} nT dari Baseline',
+                    style: const TextStyle(
+                      color: AppColors.warningOrange,
+                      fontWeight: FontWeight.w600,
+                      fontSize: 12,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 12),
+
+            Container(
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: AppColors.background,
+                borderRadius: BorderRadius.circular(AppRadius.small),
+                border: Border.all(color: AppColors.cardBorder),
+              ),
+              child: Column(
+                children: [
+                  _buildMetricRow('Durasi Berjalan', _formatDuration(_elapsed)),
+                  _buildMetricRow(
+                    'Interval Sampel',
+                    sampleIntervalSeconds == null
+                        ? '—'
+                        : '${sampleIntervalSeconds.toStringAsFixed(1)} Detik',
+                  ),
+                  _buildMetricRow(
+                    'Total Data Tersimpan',
+                    '${_baseService.totalRecordedCount} Titik',
+                  ),
+                ],
               ),
             ),
             const SizedBox(height: 16),
 
             // Form Info Base
-            Card(
-              child: Padding(
-                padding: const EdgeInsets.all(14),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    TextField(
-                      controller: _surveyNameController,
-                      enabled: !isRec,
-                      decoration: const InputDecoration(
-                        labelText: 'Nama Survei Base Station',
-                        border: OutlineInputBorder(),
-                        isDense: true,
+            AppCard(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  TextField(
+                    controller: _surveyNameController,
+                    enabled: !isRec,
+                    decoration: const InputDecoration(
+                      labelText: 'Nama Survei Base Station',
+                      border: OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: _latController,
+                          enabled: !isRec,
+                          keyboardType: TextInputType.number,
+                          decoration: const InputDecoration(
+                            labelText: 'Latitude',
+                            border: OutlineInputBorder(),
+                            isDense: true,
+                          ),
+                        ),
                       ),
-                    ),
-                    const SizedBox(height: 10),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: TextField(
-                            controller: _latController,
-                            enabled: !isRec,
-                            keyboardType: TextInputType.number,
-                            decoration: const InputDecoration(
-                              labelText: 'Latitude',
-                              border: OutlineInputBorder(),
-                              isDense: true,
-                            ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: TextField(
+                          controller: _lonController,
+                          enabled: !isRec,
+                          keyboardType: TextInputType.number,
+                          decoration: const InputDecoration(
+                            labelText: 'Longitude',
+                            border: OutlineInputBorder(),
+                            isDense: true,
                           ),
                         ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: TextField(
-                            controller: _lonController,
-                            enabled: !isRec,
-                            keyboardType: TextInputType.number,
-                            decoration: const InputDecoration(
-                              labelText: 'Longitude',
-                              border: OutlineInputBorder(),
-                              isDense: true,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
+                      ),
+                    ],
+                  ),
+                ],
               ),
             ),
             const SizedBox(height: 16),
@@ -437,33 +532,31 @@ class _BaseStationScreenState extends State<BaseStationScreen> {
             const SizedBox(height: 16),
 
             // Metrik Live Grid
-            Card(
-              child: Padding(
-                padding: const EdgeInsets.all(14),
-                child: Column(
-                  children: [
-                    _buildMetricRow(
-                      'Medan Rata-rata:',
-                      '${_baseService.meanFieldNt.toStringAsFixed(1)} nT',
-                    ),
-                    _buildMetricRow(
-                      'Baseline B₀:',
-                      '${_baseService.baselineFieldNt?.toStringAsFixed(1) ?? "-"} nT',
-                    ),
-                    _buildMetricRow(
-                      'Rentang Drift (Bmax - Bmin):',
-                      '${_baseService.driftRangeNt.toStringAsFixed(1)} nT',
-                    ),
-                    _buildMetricRow(
-                      'Simpangan Baku (σ):',
-                      '${_baseService.stdDevFieldNt.toStringAsFixed(1)} nT',
-                    ),
-                    _buildMetricRow(
-                      'Total Sampel Tersimpan:',
-                      '${_baseService.totalRecordedCount} sampel',
-                    ),
-                  ],
-                ),
+            AppCard(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                children: [
+                  _buildMetricRow(
+                    'Medan Rata-rata:',
+                    '${_baseService.meanFieldNt.toStringAsFixed(1)} nT',
+                  ),
+                  _buildMetricRow(
+                    'Baseline B₀:',
+                    '${_baseService.baselineFieldNt?.toStringAsFixed(1) ?? "-"} nT',
+                  ),
+                  _buildMetricRow(
+                    'Rentang Drift (Bmax - Bmin):',
+                    '${_baseService.driftRangeNt.toStringAsFixed(1)} nT',
+                  ),
+                  _buildMetricRow(
+                    'Simpangan Baku (σ):',
+                    '${_baseService.stdDevFieldNt.toStringAsFixed(1)} nT',
+                  ),
+                  _buildMetricRow(
+                    'Total Sampel Tersimpan:',
+                    '${_baseService.totalRecordedCount} sampel',
+                  ),
+                ],
               ),
             ),
             const SizedBox(height: 16),
@@ -471,11 +564,20 @@ class _BaseStationScreenState extends State<BaseStationScreen> {
             // Tombol Mulai / Hentikan
             ElevatedButton.icon(
               icon: Icon(isRec ? Icons.stop : Icons.play_arrow),
-              label: Text(isRec ? 'Hentikan Perekaman Base Station' : 'Mulai Rekam Base Station'),
+              label: Text(
+                isRec
+                    ? 'Hentikan Sesi Base Station'
+                    : 'Mulai Sesi Base Station',
+              ),
               style: ElevatedButton.styleFrom(
                 padding: const EdgeInsets.symmetric(vertical: 14),
-                backgroundColor: isRec ? Colors.red.shade700 : Colors.indigo,
-                foregroundColor: Colors.white,
+                backgroundColor: isRec
+                    ? AppColors.warningOrange
+                    : AppColors.lime,
+                foregroundColor: isRec ? Colors.white : AppColors.limeDarker,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(AppRadius.pill),
+                ),
               ),
               onPressed: _toggleBaseRecording,
             ),
@@ -504,6 +606,11 @@ class _BaseStationScreenState extends State<BaseStationScreen> {
           ],
         ),
       ),
+      bottomNavigationBar: AppBottomNav(
+        current: AppNavTab.menu,
+        database: _database,
+        service: _magService,
+      ),
     );
   }
 
@@ -511,12 +618,15 @@ class _BaseStationScreenState extends State<BaseStationScreen> {
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 3),
       child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          Text(label, style: const TextStyle(fontSize: 13)),
-          Text(
-            value,
-            style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold),
+          Flexible(child: Text(label, style: const TextStyle(fontSize: 13))),
+          const SizedBox(width: 8),
+          Flexible(
+            child: Text(
+              value,
+              style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold),
+              textAlign: TextAlign.right,
+            ),
           ),
         ],
       ),

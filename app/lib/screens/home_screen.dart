@@ -1,27 +1,26 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:path_provider/path_provider.dart';
 
+import '../app_route_observer.dart';
 import '../database/app_database.dart';
 import '../models/magnetometer_sample.dart';
 import '../models/sensor_info.dart';
 import '../services/ellipsoid_calibration_service.dart';
 import '../services/magnetometer_service.dart';
 import '../services/recording_session_service.dart';
+import '../theme/app_theme.dart';
 import '../widgets/analog_gauge_widget.dart';
+import '../widgets/app_bottom_nav.dart';
+import '../widgets/app_card.dart';
+import '../widgets/app_drawer.dart';
+import '../widgets/app_header.dart';
 import '../widgets/live_waveform_chart.dart';
-import 'anomaly_map_screen.dart';
-import 'base_station_screen.dart';
-import 'calibration_screen.dart';
-import 'noise_test_screen.dart';
-import 'station_survey_screen.dart';
-import 'survey_quality_report_screen.dart';
-import 'room_thermometer_screen.dart';
-import 'settings_screen.dart';
 
-/// Layar utama: menampilkan data magnetometer real-time dan metrik instrumen
-/// dengan antarmuka ramah pengguna (meteran jarum analog & grafik gelombang).
+/// Beranda GeoMag (Figma frame 2:379): Fluks Magnetik, Fluktuasi Real-Time,
+/// tiga kartu sumbu, status sensor. Logika perekaman tidak diubah — hanya
+/// tampilan.
 class HomeScreen extends StatefulWidget {
   final MagnetometerService? service;
   final AppDatabase? database;
@@ -32,7 +31,7 @@ class HomeScreen extends StatefulWidget {
   State<HomeScreen> createState() => _HomeScreenState();
 }
 
-class _HomeScreenState extends State<HomeScreen> {
+class _HomeScreenState extends State<HomeScreen> with RouteAware {
   late final MagnetometerService _magnetometerService;
   late final AppDatabase _database;
   late final RecordingSessionService _recordingSessionService;
@@ -48,7 +47,10 @@ class _HomeScreenState extends State<HomeScreen> {
   Timer? _durationTimer;
   Duration _recordingDuration = Duration.zero;
 
-  // Riwayat data gelombang untuk grafik real-time bergulir ala Phyphox
+  /// Anomali ΔT terbaru dari database kalau ada (nT).
+  double? _latestDeltaTNt;
+
+  // Riwayat data gelombang untuk grafik real-time bergulir
   final List<double> _waveformHistory = [];
 
   // Statistik running
@@ -62,15 +64,74 @@ class _HomeScreenState extends State<HomeScreen> {
     _magnetometerService = widget.service ?? MagnetometerService();
     _database = widget.database ?? AppDatabase();
     _recordingSessionService = RecordingSessionService(database: _database);
+    // Stream sensor harus aktif sejak Beranda dibuka, bukan hanya saat rekam.
+    _startSensorStream();
     _loadSensorInfo();
     _loadActiveCalibration();
+    _loadLatestDeltaT();
+  }
+
+  /// Berlangganan stream magnetometer untuk tampilan live Beranda.
+  void _startSensorStream() {
+    _subscription?.cancel();
+    _subscription = _magnetometerService.sampleStream.listen(
+      _onLiveSample,
+      onError: (error) {
+        if (!mounted) return;
+        setState(() {
+          _errorMessage = 'Error sensor: $error';
+        });
+      },
+    );
+  }
+
+  /// Update data live. Statistik perekaman hanya dihitung saat merekam.
+  void _onLiveSample(MagnetometerSample sample) {
+    if (!mounted) return;
+
+    final currentNt = _calculateCalibratedNt(sample);
+    final currentMicroT = currentNt / 1000.0;
+
+    if (_isRecording) {
+      _displaySampleCount++;
+      _sumTotalFieldMicroT += currentMicroT;
+      _sumTotalFieldSqMicroT += currentMicroT * currentMicroT;
+    }
+
+    _waveformHistory.add(currentNt);
+    if (_waveformHistory.length > 80) {
+      _waveformHistory.removeAt(0);
+    }
+
+    setState(() => _lastSample = sample);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final route = ModalRoute.of(context);
+    if (route is PageRoute<dynamic>) {
+      appRouteObserver.subscribe(this, route);
+    }
+  }
+
+  /// Dipanggil saat kembali ke Beranda (mis. selesai Kalibrasi Angka 8).
+  @override
+  void didPopNext() {
+    _loadActiveCalibration();
+    _loadSensorInfo();
   }
 
   Future<void> _loadActiveCalibration() async {
     try {
-      final profile = await _database.getLatestCalibrationProfile('default-device');
+      final profile = await _database.getLatestCalibrationProfile(
+        'default-device',
+      );
       if (profile != null && mounted) {
-        final elements = profile.matrixA.split(',').map((s) => double.parse(s.trim())).toList();
+        final elements = profile.matrixA
+            .split(',')
+            .map((s) => double.parse(s.trim()))
+            .toList();
         setState(() {
           _activeCalibration = EllipsoidCalibrationResult(
             offsetMicroT: [
@@ -91,6 +152,20 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
+  Future<void> _loadLatestDeltaT() async {
+    try {
+      final anomalies = await _database.select(_database.anomalies).get();
+      if (anomalies.isEmpty || !mounted) return;
+      anomalies.sort((a, b) => b.calculatedAt.compareTo(a.calculatedAt));
+      final value = anomalies.first.deltaTNt;
+      if (value != null && mounted) {
+        setState(() => _latestDeltaTNt = value);
+      }
+    } catch (_) {
+      // Belum ada anomali tersimpan
+    }
+  }
+
   double _calculateCalibratedNt(MagnetometerSample sample) {
     if (_activeCalibration != null) {
       return _activeCalibration!.calibratedTotalFieldNt(
@@ -102,8 +177,27 @@ class _HomeScreenState extends State<HomeScreen> {
     return sample.calibratedTotalFieldNt;
   }
 
+  /// Komponen Bx/By/Bz terkoreksi. Memakai profil kalibrasi aktif kalau ada,
+  /// supaya kartu sumbu konsisten dengan gauge setelah Kalibrasi Angka 8.
+  List<double> _calibratedComponents(MagnetometerSample sample) {
+    final calibration = _activeCalibration;
+    if (calibration != null) {
+      return calibration.applyCorrection(
+        sample.rawXMicroT,
+        sample.rawYMicroT,
+        sample.rawZMicroT,
+      );
+    }
+    return [
+      sample.calibratedXMicroT,
+      sample.calibratedYMicroT,
+      sample.calibratedZMicroT,
+    ];
+  }
+
   @override
   void dispose() {
+    appRouteObserver.unsubscribe(this);
     _durationTimer?.cancel();
     _subscription?.cancel();
     if (widget.database == null) {
@@ -117,7 +211,9 @@ class _HomeScreenState extends State<HomeScreen> {
       final info = await _magnetometerService.getSensorInfo();
       if (mounted) setState(() => _sensorInfo = info);
     } catch (e) {
-      if (mounted) setState(() => _errorMessage = 'Gagal membaca info sensor: $e');
+      if (mounted) {
+        setState(() => _errorMessage = 'Gagal membaca info sensor: $e');
+      }
     }
   }
 
@@ -140,32 +236,10 @@ class _HomeScreenState extends State<HomeScreen> {
       }
     });
 
+    // Sesi rekam memakai listener internal sendiri; data UI tetap dari
+    // subscription live di initState supaya angka tidak dobel.
     await _recordingSessionService.startSession(
       sampleStream: _magnetometerService.sampleStream,
-    );
-
-    _subscription = _magnetometerService.sampleStream.listen(
-      (sample) {
-        _displaySampleCount++;
-        final currentNt = _calculateCalibratedNt(sample);
-        final currentMicroT = currentNt / 1000.0;
-        _sumTotalFieldMicroT += currentMicroT;
-        _sumTotalFieldSqMicroT += currentMicroT * currentMicroT;
-
-        _waveformHistory.add(currentNt);
-        if (_waveformHistory.length > 80) {
-          _waveformHistory.removeAt(0);
-        }
-
-        setState(() => _lastSample = sample);
-      },
-      onError: (error) {
-        setState(() {
-          _errorMessage = 'Error sensor: $error';
-          _isRecording = false;
-        });
-        _durationTimer?.cancel();
-      },
     );
 
     setState(() {
@@ -177,8 +251,8 @@ class _HomeScreenState extends State<HomeScreen> {
   Future<void> _stopRecording() async {
     _durationTimer?.cancel();
     _durationTimer = null;
-    _subscription?.cancel();
-    _subscription = null;
+    // Jangan hentikan subscription live: gauge & waveform harus tetap
+    // menampilkan data sensor setelah perekaman selesai.
     setState(() => _isRecording = false);
     await _recordingSessionService.stopSession();
   }
@@ -186,7 +260,9 @@ class _HomeScreenState extends State<HomeScreen> {
   Future<void> _exportCsv() async {
     try {
       final outputDir = await getApplicationDocumentsDirectory();
-      final file = await _recordingSessionService.exportCurrentStationToCsv(outputDir);
+      final file = await _recordingSessionService.exportCurrentStationToCsv(
+        outputDir,
+      );
       if (mounted) {
         setState(() => _exportedFilePath = file.path);
         ScaffoldMessenger.of(context).showSnackBar(
@@ -232,168 +308,173 @@ class _HomeScreenState extends State<HomeScreen> {
     return '$m:$s';
   }
 
+  // ── Build ──────────────────────────────────────────────────────────
+
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final currentFieldNt = _lastSample != null ? _calculateCalibratedNt(_lastSample!) : 45000.0;
+    final currentFieldNt = _lastSample != null
+        ? _calculateCalibratedNt(_lastSample!)
+        : 0.0;
+    final components = _lastSample != null
+        ? _calibratedComponents(_lastSample!)
+        : null;
 
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('GeoMag - Survei Magnetik'),
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.location_on_outlined),
-            tooltip: 'Survei Stasiun (Rover)',
-            onPressed: () {
-              Navigator.push(
-                context,
-                MaterialPageRoute(
-                  builder: (context) => StationSurveyScreen(
-                    service: _magnetometerService,
-                    database: _database,
-                  ),
-                ),
-              );
-            },
-          ),
-          IconButton(
-            icon: const Icon(Icons.screen_rotation_outlined),
-            tooltip: 'Kalibrasi Magnetometer',
-            onPressed: () {
-              Navigator.push(
-                context,
-                MaterialPageRoute(
-                  builder: (context) => CalibrationScreen(
-                    service: _magnetometerService,
-                    database: _database,
-                  ),
-                ),
-              ).then((_) => _loadActiveCalibration());
-            },
-          ),
-          IconButton(
-            icon: const Icon(Icons.analytics_outlined),
-            tooltip: 'Uji Lantai Noise',
-            onPressed: () {
-              Navigator.push(
-                context,
-                MaterialPageRoute(
-                  builder: (context) => NoiseTestScreen(
-                    service: _magnetometerService,
-                    database: _database,
-                  ),
-                ),
-              );
-            },
-          ),
-          IconButton(
-            icon: const Icon(Icons.map_outlined),
-            tooltip: 'Peta Anomali 2D',
-            onPressed: () {
-              Navigator.push(
-                context,
-                MaterialPageRoute(
-                  builder: (context) => AnomalyMapScreen(
-                    database: _database,
-                    service: _magnetometerService,
-                  ),
-                ),
-              );
-            },
-          ),
-          IconButton(
-            icon: const Icon(Icons.fact_check_outlined),
-            tooltip: 'Laporan Mutu Survei',
-            onPressed: () {
-              Navigator.push(
-                context,
-                MaterialPageRoute(
-                  builder: (context) => SurveyQualityReportScreen(
-                    database: _database,
-                  ),
-                ),
-              );
-            },
-          ),
-          IconButton(
-            icon: const Icon(Icons.settings_outlined),
-            tooltip: 'Pengaturan & Reset Data',
-            onPressed: () {
-              Navigator.push(
-                context,
-                MaterialPageRoute(
-                  builder: (context) => SettingsScreen(
-                    database: _database,
-                    service: _magnetometerService,
-                  ),
-                ),
-              );
-            },
-          ),
-        ],
+      drawer: AppDrawer(
+        current: AppDrawerPage.beranda,
+        database: _database,
+        service: _magnetometerService,
+      ),
+      appBar: AppHeader(
+        title: 'GeoMag',
+        action: AppHeaderActionButton(
+          label: _isRecording ? 'Berhenti' : '+ Catat Titik',
+          icon: _isRecording ? Icons.stop : Icons.add,
+          onPressed: _isRecording ? _stopRecording : _startRecording,
+        ),
       ),
       body: SingleChildScrollView(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            // 1. Meteran Jarum Analog Visual (Speedometer ala Ultimate EMF Detector)
-            AnalogGaugeWidget(valueNt: currentFieldNt),
+            // ── Kartu Fluks Magnetik ────────────────────────────────
+            if (_lastSample == null)
+              AppCard(
+                child: Column(
+                  children: [
+                    const Icon(
+                      Icons.sensors_off_outlined,
+                      color: AppColors.textSecondary,
+                      size: 32,
+                    ),
+                    const SizedBox(height: 10),
+                    const Text(
+                      'Fluks Magnetik',
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w700,
+                        color: AppColors.textPrimary,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    const Text(
+                      'Menunggu data sensor magnetik...',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: AppColors.textSecondary,
+                      ),
+                    ),
+                  ],
+                ),
+              )
+            else
+              AnalogGaugeWidget(
+                valueNt: currentFieldNt,
+                deltaTNt: _latestDeltaTNt,
+              ),
             const SizedBox(height: 12),
 
-            // 2. Grafik Gelombang Real-Time yang Bergulir Dinamis (ala Phyphox)
-            if (_waveformHistory.isNotEmpty) ...[
-              LiveWaveformChart(historyNt: _waveformHistory),
+            // ── Kartu Fluktuasi Real-Time (kartu hitam) ─────────────
+            LiveWaveformChart(historyNt: List<double>.from(_waveformHistory)),
+            const SizedBox(height: 12),
+
+            // Pesan Error jika terjadi kendala
+            if (_errorMessage != null) ...[
+              AppCard(
+                color: const Color(0xFFFFF1E2),
+                borderColor: AppColors.warningOrange,
+                padding: const EdgeInsets.all(12),
+                child: Row(
+                  children: [
+                    const Icon(
+                      Icons.warning_amber_rounded,
+                      color: AppColors.warningOrange,
+                      size: 20,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        _errorMessage!,
+                        style: const TextStyle(
+                          color: AppColors.warningOrange,
+                          fontSize: 12,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
               const SizedBox(height: 12),
             ],
 
-            // Pesan Error jika terjadi kendala
-            if (_errorMessage != null)
-              Card(
-                color: theme.colorScheme.errorContainer,
-                child: Padding(
-                  padding: const EdgeInsets.all(12),
-                  child: Text(
-                    _errorMessage!,
-                    style: TextStyle(color: theme.colorScheme.onErrorContainer),
-                  ),
-                ),
-              ),
-
             // Feedback Ekspor CSV
-            if (_exportedFilePath != null)
-              Card(
-                color: Colors.green.withValues(alpha: 0.15),
-                child: Padding(
-                  padding: const EdgeInsets.all(12),
-                  child: Row(
-                    children: [
-                      const Icon(Icons.check_circle, color: Colors.green),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          'File CSV tersimpan:\n$_exportedFilePath',
-                          style: const TextStyle(fontSize: 12),
-                        ),
+            if (_exportedFilePath != null) ...[
+              AppCard(
+                color: AppColors.limePill,
+                borderColor: AppColors.limeDark,
+                padding: const EdgeInsets.all(12),
+                child: Row(
+                  children: [
+                    const Icon(
+                      Icons.check_circle,
+                      color: AppColors.limeDark,
+                      size: 20,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'File CSV tersimpan:\n$_exportedFilePath',
+                        style: const TextStyle(fontSize: 12),
                       ),
-                    ],
-                  ),
+                    ),
+                  ],
                 ),
               ),
-
-            // 3. Menu Navigasi Dashboard Utama yang Ramah Pengguna
-            _buildDashboardNavigation(theme),
-            const SizedBox(height: 16),
-
-            // 4. Data Sumbu Tiga Dimensi & Statistik Saat Streaming Aktif
-            if (_lastSample != null) ...[
-              _buildMagDataCard(theme),
               const SizedBox(height: 12),
-              _buildStatsCard(theme),
+            ],
+
+            // ── Tiga kartu sumbu ────────────────────────────────────
+            Row(
+              children: [
+                Expanded(
+                  child: _buildAxisCard(
+                    component: 'Bx',
+                    subtitle: 'Utara',
+                    valueMicroT: components?[0],
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: _buildAxisCard(
+                    component: 'By',
+                    subtitle: 'Timur',
+                    valueMicroT: components?[1],
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: _buildAxisCard(
+                    component: 'Bz',
+                    subtitle: 'Vertikal',
+                    valueMicroT: components?[2],
+                    highlight: true, // Bz highlight lime
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+
+            // ── Status sensor ───────────────────────────────────────
+            _buildStatusCard(),
+            const SizedBox(height: 12),
+
+            // ── Statistik perekaman (tambahan, hanya saat ada data) ─
+            if (_lastSample != null && _displaySampleCount > 0) ...[
+              _buildStatsCard(),
               const SizedBox(height: 12),
-              _buildDeviceStatusCard(theme),
-              if (!_isRecording && _displaySampleCount > 0) ...[
-                const SizedBox(height: 12),
+              if (!_isRecording && _displaySampleCount > 0)
                 ElevatedButton.icon(
                   onPressed: _exportCsv,
                   icon: const Icon(Icons.file_download),
@@ -402,455 +483,265 @@ class _HomeScreenState extends State<HomeScreen> {
                     padding: const EdgeInsets.symmetric(vertical: 14),
                   ),
                 ),
-              ],
               const SizedBox(height: 12),
             ],
 
-            // 5. Kartu Info Sensor HP
-            _buildSensorInfoCard(theme),
-            const SizedBox(height: 60), // Padding bawah agar tidak tertutup tombol FAB
+            if (_isRecording) ...[
+              Center(
+                child: Text(
+                  'Sedang merekam… ${_formatDuration(_recordingDuration)}',
+                  style: const TextStyle(
+                    fontSize: 12,
+                    color: AppColors.textSecondary,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+            ],
+
+            const SizedBox(height: 16),
           ],
         ),
       ),
-      floatingActionButton: FloatingActionButton.extended(
-        onPressed: _isRecording ? _stopRecording : _startRecording,
-        icon: Icon(_isRecording ? Icons.stop : Icons.play_arrow),
-        label: Text(
-          _isRecording
-              ? 'Berhenti (${_formatDuration(_recordingDuration)})'
-              : 'Mulai Rekam',
-        ),
-        backgroundColor: _isRecording
-            ? theme.colorScheme.error
-            : theme.colorScheme.primary,
-        foregroundColor: _isRecording
-            ? theme.colorScheme.onError
-            : theme.colorScheme.onPrimary,
+      bottomNavigationBar: AppBottomNav(
+        current: AppNavTab.beranda,
+        database: _database,
+        service: _magnetometerService,
       ),
     );
   }
 
-  /// Dashboard kartu navigasi utama dengan bahasa Indonesia yang jelas, formal, dan ramah pemula.
-  Widget _buildDashboardNavigation(ThemeData theme) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Padding(
-          padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 4),
-          child: Text(
-            'Fitur Utama Aplikasi',
-            style: theme.textTheme.titleMedium?.copyWith(
-              fontWeight: FontWeight.bold,
+  Widget _buildAxisCard({
+    required String component,
+    required String subtitle,
+    required double? valueMicroT,
+    bool highlight = false,
+  }) {
+    final numberColor = highlight ? AppColors.limeDark : AppColors.textPrimary;
+    return AppCard(
+      color: highlight ? AppColors.lime : AppColors.card,
+      borderColor: highlight
+          ? AppColors.limeDark.withValues(alpha: 0.35)
+          : AppColors.cardBorder,
+      padding: const EdgeInsets.all(12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Text(
+                component,
+                style: TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w700,
+                  color: numberColor,
+                ),
+              ),
+              const SizedBox(width: 4),
+              Flexible(
+                child: Text(
+                  subtitle,
+                  style: TextStyle(
+                    fontSize: 10.5,
+                    color: highlight
+                        ? AppColors.limeDarker
+                        : AppColors.textSecondary,
+                  ),
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Text(
+            valueMicroT == null ? '—' : _formatSigned(valueMicroT),
+            style: AppTypography.number(
+              fontSize: 19,
+              fontWeight: FontWeight.w700,
+              color: numberColor,
             ),
           ),
-        ),
-        // Menu 1: Peta Sebaran Batuan 2D (Paling Penting & Keren)
-        _buildNavCard(
-          theme: theme,
-          title: 'Peta Sebaran Batuan 2D',
-          subtitle: 'Melihat peta kontur warna sebaran anomali batuan & logam di bawah tanah',
-          icon: Icons.map,
-          color: Colors.blueAccent,
-          onTap: () {
-            Navigator.push(
-              context,
-              MaterialPageRoute(
-                builder: (context) => AnomalyMapScreen(
-                  database: _database,
-                  service: _magnetometerService,
-                ),
-              ),
-            );
-          },
-        ),
-        const SizedBox(height: 8),
-
-        // Menu 2: Survei Titik Lapangan (Mode Rover)
-        _buildNavCard(
-          theme: theme,
-          title: 'Survei Titik Lapangan (Mode Rover)',
-          subtitle: 'Merekam data medan magnetik di patok-patok survei secara bertahap',
-          icon: Icons.location_on,
-          color: Colors.teal,
-          onTap: () {
-            Navigator.push(
-              context,
-              MaterialPageRoute(
-                builder: (context) => StationSurveyScreen(
-                  service: _magnetometerService,
-                  database: _database,
-                ),
-              ),
-            );
-          },
-        ),
-        const SizedBox(height: 8),
-
-        // Menu 3: Kalibrasi Sensor HP
-        _buildNavCard(
-          theme: theme,
-          title: 'Kalibrasi Sensor Magnetik',
-          subtitle: 'Gerakkan HP membentuk angka 8 untuk menetralkan medan magnet baterai HP',
-          icon: Icons.screen_rotation,
-          color: Colors.deepPurpleAccent,
-          onTap: () {
-            Navigator.push(
-              context,
-              MaterialPageRoute(
-                builder: (context) => CalibrationScreen(
-                  service: _magnetometerService,
-                  database: _database,
-                ),
-              ),
-            ).then((_) => _loadActiveCalibration());
-          },
-        ),
-        const SizedBox(height: 8),
-
-        // Menu 4: Uji Kestabilan Sensor (Noise)
-        _buildNavCard(
-          theme: theme,
-          title: 'Uji Kestabilan Sensor (Noise Floor)',
-          subtitle: 'Memeriksa ketenangan sensor HP agar hasil survei dapat diandalkan',
-          icon: Icons.analytics,
-          color: Colors.orange,
-          onTap: () {
-            Navigator.push(
-              context,
-              MaterialPageRoute(
-                builder: (context) => NoiseTestScreen(
-                  service: _magnetometerService,
-                  database: _database,
-                ),
-              ),
-            );
-          },
-        ),
-        const SizedBox(height: 8),
-
-        // Menu 5: Laporan Mutu Survei
-        _buildNavCard(
-          theme: theme,
-          title: 'Laporan Mutu Data Survei',
-          subtitle: 'Audit resmi kualitas pengukuran dengan penilaian Grade A/B/C/D',
-          icon: Icons.fact_check,
-          color: Colors.green,
-          onTap: () {
-            Navigator.push(
-              context,
-              MaterialPageRoute(
-                builder: (context) => SurveyQualityReportScreen(database: _database),
-              ),
-            );
-          },
-        ),
-        const SizedBox(height: 8),
-
-        // Menu 6: Stasiun Pangkalan (Base Station)
-        _buildNavCard(
-          theme: theme,
-          title: 'Perekaman Stasiun Pangkalan (Base Station)',
-          subtitle: 'Merekam variasi harian medan magnet bumi secara otomatis dan kontinu',
-          icon: Icons.radar,
-          color: Colors.indigo,
-          onTap: () {
-            Navigator.push(
-              context,
-              MaterialPageRoute(
-                builder: (context) => BaseStationScreen(
-                  service: _magnetometerService,
-                  database: _database,
-                ),
-              ),
-            );
-          },
-        ),
-        const SizedBox(height: 8),
-
-        // Menu 7: Termometer Suhu Sekitar & Cuaca (Digital Thermometer)
-        _buildNavCard(
-          theme: theme,
-          title: 'Termometer Suhu Sekitar & Cuaca',
-          subtitle: 'Pendeteksi hawa suhu sekitar (panas/dingin), kelembaban, tekanan barometer, & cuaca wilayah',
-          icon: Icons.device_thermostat,
-          color: Colors.deepOrangeAccent,
-          onTap: () {
-            Navigator.push(
-              context,
-              MaterialPageRoute(
-                builder: (context) => RoomThermometerScreen(
-                  service: _magnetometerService,
-                ),
-              ),
-            );
-          },
-        ),
-        const SizedBox(height: 8),
-
-        // Menu 8: Pengaturan Aplikasi & Manajemen Data
-        _buildNavCard(
-          theme: theme,
-          title: 'Pengaturan & Manajemen Data',
-          subtitle: 'Ubah preferensi satuan, ambang deteksi, dan reset data pabrik',
-          icon: Icons.settings,
-          color: Colors.blueGrey,
-          onTap: () {
-            Navigator.push(
-              context,
-              MaterialPageRoute(
-                builder: (context) => SettingsScreen(
-                  database: _database,
-                  service: _magnetometerService,
-                ),
-              ),
-            );
-          },
-        ),
-      ],
+          const SizedBox(height: 2),
+          Text(
+            'µT',
+            style: TextStyle(
+              fontSize: 11,
+              color: highlight ? AppColors.limeDarker : AppColors.textSecondary,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
+        ],
+      ),
     );
   }
 
-  Widget _buildNavCard({
-    required ThemeData theme,
-    required String title,
-    required String subtitle,
-    required IconData icon,
-    required Color color,
-    required VoidCallback onTap,
-  }) {
-    return Card(
-      elevation: 1.5,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(12),
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-          child: Row(
+  static String _formatSigned(double value) {
+    final s = value.abs().toStringAsFixed(1);
+    return value >= 0 ? '+$s' : '-$s';
+  }
+
+  Widget _buildStatusCard() {
+    final info = _sensorInfo;
+    final sensorActive = info?.available == true || _lastSample != null;
+    final calibrated =
+        _activeCalibration != null ||
+        info?.isUncalibrated == false ||
+        _lastSample?.isUncalibrated == false;
+    final resolutionMicroT = info?.resolutionMicroT;
+    final latencyMs = info?.minDelayUs == null
+        ? null
+        : info!.minDelayUs! / 1000.0;
+
+    final detailParts = <String>[
+      resolutionMicroT == null
+          ? '— µT'
+          : '${resolutionMicroT.toStringAsFixed(4)} µT',
+      latencyMs == null
+          ? '— ms'
+          : '< ${latencyMs.toStringAsFixed(latencyMs < 10 ? 1 : 0)} ms',
+    ];
+
+    return AppCard(
+      padding: const EdgeInsets.all(14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
             children: [
               Container(
-                width: 44,
-                height: 44,
+                width: 34,
+                height: 34,
                 decoration: BoxDecoration(
-                  color: color.withValues(alpha: 0.15),
-                  borderRadius: BorderRadius.circular(10),
+                  color: sensorActive
+                      ? AppColors.limePill
+                      : AppColors.cardBorder,
+                  borderRadius: BorderRadius.circular(AppRadius.small * 0.6),
                 ),
-                child: Icon(icon, color: color, size: 24),
+                child: Icon(
+                  sensorActive ? Icons.sensors : Icons.sensors_off_outlined,
+                  color: sensorActive
+                      ? AppColors.limeDark
+                      : AppColors.textSecondary,
+                  size: 19,
+                ),
               ),
-              const SizedBox(width: 14),
+              const SizedBox(width: 10),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      title,
-                      style: theme.textTheme.titleSmall?.copyWith(
-                        fontWeight: FontWeight.bold,
+                      sensorActive
+                          ? 'Sensor Magnetik Aktif'
+                          : 'Sensor Magnetik Tidak Aktif',
+                      style: const TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w700,
+                        color: AppColors.textPrimary,
                       ),
                     ),
-                    const SizedBox(height: 3),
+                    const SizedBox(height: 2),
                     Text(
-                      subtitle,
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: theme.colorScheme.onSurfaceVariant,
+                      detailParts.join(' • '),
+                      style: const TextStyle(
+                        fontSize: 11.5,
+                        color: AppColors.textSecondary,
                       ),
                     ),
                   ],
                 ),
               ),
-              Icon(Icons.chevron_right, color: theme.colorScheme.onSurfaceVariant),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+                decoration: BoxDecoration(
+                  color: calibrated
+                      ? AppColors.limePill
+                      : const Color(0xFFFFF1E2),
+                  borderRadius: BorderRadius.circular(AppRadius.pill),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      calibrated ? Icons.check_circle : Icons.info_outline,
+                      size: 13,
+                      color: calibrated
+                          ? AppColors.limeDark
+                          : AppColors.warningOrange,
+                    ),
+                    const SizedBox(width: 4),
+                    Text(
+                      calibrated ? 'Terkalibrasi' : 'Belum Kalibrasi',
+                      style: TextStyle(
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w700,
+                        color: calibrated
+                            ? AppColors.limeDark
+                            : AppColors.warningOrange,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             ],
           ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildSensorInfoCard(ThemeData theme) {
-    final info = _sensorInfo;
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Text('Info Sensor', style: theme.textTheme.titleSmall),
-                if (info != null && info.available)
-                  Chip(
-                    label: Text(
-                      info.isUncalibrated ? 'Uncalibrated' : 'Calibrated OS',
-                      style: const TextStyle(fontSize: 11),
-                    ),
-                    backgroundColor: info.isUncalibrated
-                        ? Colors.green.withValues(alpha: 0.2)
-                        : Colors.orange.withValues(alpha: 0.2),
-                    padding: EdgeInsets.zero,
-                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  ),
-              ],
-            ),
-            const Divider(),
-            if (info == null)
-              const Text('Memuat...')
-            else if (!info.available)
-              const Text('Magnetometer tidak tersedia pada perangkat ini')
-            else ...[
-              _infoRow('Nama', info.name ?? '-'),
-              _infoRow('Vendor', info.vendor ?? '-'),
-              _infoRow(
-                'Resolusi',
-                info.resolutionMicroT != null
-                    ? '${info.resolutionMicroT!.toStringAsFixed(3)} µT'
-                    : '-',
+          if (info != null && info.available && info.name != null) ...[
+            const SizedBox(height: 8),
+            Text(
+              [info.name!, if (info.vendor != null) info.vendor!].join(' • '),
+              style: const TextStyle(
+                fontSize: 11,
+                color: AppColors.textSecondary,
               ),
-              _infoRow(
-                'Laju maks hardware',
-                info.maxRateHz != null
-                    ? '${info.maxRateHz!.toStringAsFixed(0)} Hz'
-                    : '-',
-              ),
-            ],
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildMagDataCard(ThemeData theme) {
-    final s = _lastSample!;
-    final currentNt = _calculateCalibratedNt(s);
-    final currentMicroT = currentNt / 1000.0;
-    final isCalibrated = _activeCalibration != null || s.biasXMicroT != 0.0;
-
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Text('Data Medan Magnetik (Real-time)',
-                    style: theme.textTheme.titleSmall),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                  decoration: BoxDecoration(
-                    color: isCalibrated
-                        ? Colors.green.withValues(alpha: 0.15)
-                        : Colors.orange.withValues(alpha: 0.15),
-                    borderRadius: BorderRadius.circular(6),
-                  ),
-                  child: Text(
-                    _activeCalibration != null
-                        ? 'Ellipsoid Aktif ✓'
-                        : (s.biasXMicroT != 0.0 ? 'Auto-Bias Aktif ✓' : 'Medan Mentah'),
-                    style: TextStyle(
-                      fontSize: 11,
-                      fontWeight: FontWeight.bold,
-                      color: isCalibrated ? Colors.green : Colors.orange,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            const Divider(),
-            _infoRow('Bx (komponen X)', '${s.calibratedXMicroT.toStringAsFixed(2)} µT'),
-            _infoRow('By (komponen Y)', '${s.calibratedYMicroT.toStringAsFixed(2)} µT'),
-            _infoRow('Bz (komponen Z)', '${s.calibratedZMicroT.toStringAsFixed(2)} µT'),
-            const Divider(),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                const Text(
-                  'Medan Total (F)',
-                  style: TextStyle(fontWeight: FontWeight.bold),
-                ),
-                Text(
-                  '${currentNt.toStringAsFixed(0)} nT  '
-                  '(${currentMicroT.toStringAsFixed(2)} µT)',
-                  style: TextStyle(
-                    fontWeight: FontWeight.bold,
-                    color: theme.colorScheme.primary,
-                  ),
-                ),
-              ],
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
             ),
           ],
-        ),
+          if (info != null && !info.available && _lastSample == null) ...[
+            const SizedBox(height: 8),
+            const Text(
+              'Magnetometer tidak tersedia pada perangkat ini',
+              style: TextStyle(fontSize: 11, color: AppColors.warningOrange),
+            ),
+          ],
+        ],
       ),
     );
   }
 
-  Widget _buildStatsCard(ThemeData theme) {
+  Widget _buildStatsCard() {
     final mean = _displaySampleCount > 0
         ? _sumTotalFieldMicroT / _displaySampleCount
         : 0.0;
     final stdDev = _stdDevMicroT;
     final stdDevNt = stdDev * 1000.0;
 
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text('Statistik Perekaman', style: theme.textTheme.titleSmall),
-            const Divider(),
-            _infoRow('Jumlah sampel', '$_displaySampleCount'),
-            _infoRow(
-              'Rata-rata total field',
-              '${mean.toStringAsFixed(2)} µT  '
-              '(${(mean * 1000).toStringAsFixed(0)} nT)',
+    return AppCard(
+      padding: const EdgeInsets.all(14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'Statistik Perekaman',
+            style: TextStyle(
+              fontSize: 14,
+              fontWeight: FontWeight.w700,
+              color: AppColors.textPrimary,
             ),
-            _infoRow(
-              'Simpangan baku (σ)',
-              '${stdDev.toStringAsFixed(3)} µT  '
-              '(${stdDevNt.toStringAsFixed(1)} nT)',
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildDeviceStatusCard(ThemeData theme) {
-    final s = _lastSample!;
-    final temp = s.batteryTempC;
-    final isCharging = s.isCharging;
-    final isScreenOn = s.isScreenOn;
-
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text('Status Perangkat', style: theme.textTheme.titleSmall),
-            const Divider(),
-            _infoRow(
-              'Akurasi sensor',
-              _accuracyLabel(s.accuracy),
-            ),
-            _infoRow(
-              'Suhu baterai',
-              '${temp.toStringAsFixed(1)} °C',
-            ),
-            _infoRow(
-              'Sumber daya',
-              isCharging == true
-                  ? 'Pengisian daya (PERINGATAN: dapat memicu noise)'
-                  : 'Baterai (Aman ✓)',
-            ),
-            _infoRow(
-              'Layar',
-              isScreenOn == true ? 'Menyala' : 'Mati / Redup',
-            ),
-          ],
-        ),
+          ),
+          const Divider(color: AppColors.cardBorder, height: 18),
+          _infoRow('Jumlah sampel', '$_displaySampleCount'),
+          _infoRow(
+            'Rata-rata total field',
+            '${mean.toStringAsFixed(2)} µT  '
+                '(${(mean * 1000).toStringAsFixed(0)} nT)',
+          ),
+          _infoRow(
+            'Simpangan baku (σ)',
+            '${stdDev.toStringAsFixed(3)} µT  '
+                '(${stdDevNt.toStringAsFixed(1)} nT)',
+          ),
+        ],
       ),
     );
   }
@@ -861,25 +752,26 @@ class _HomeScreenState extends State<HomeScreen> {
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          Text(label, style: const TextStyle(color: Colors.grey)),
-          Text(value, style: const TextStyle(fontWeight: FontWeight.w500)),
+          Text(
+            label,
+            style: const TextStyle(
+              color: AppColors.textSecondary,
+              fontSize: 12,
+            ),
+          ),
+          Flexible(
+            child: Text(
+              value,
+              style: const TextStyle(
+                fontWeight: FontWeight.w600,
+                fontSize: 12,
+                color: AppColors.textPrimary,
+              ),
+              textAlign: TextAlign.right,
+            ),
+          ),
         ],
       ),
     );
-  }
-
-  String _accuracyLabel(int accuracy) {
-    switch (accuracy) {
-      case 0:
-        return 'Tidak dapat diandalkan (0)';
-      case 1:
-        return 'Rendah (1)';
-      case 2:
-        return 'Sedang (2)';
-      case 3:
-        return 'Tinggi (3)';
-      default:
-        return 'Tidak diketahui ($accuracy)';
-    }
   }
 }

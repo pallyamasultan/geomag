@@ -1,14 +1,21 @@
 import 'dart:async';
 
 import 'package:drift/drift.dart' hide Column;
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:geolocator/geolocator.dart';
 
 import '../database/app_database.dart';
 import '../models/magnetometer_sample.dart';
 import '../services/ellipsoid_calibration_service.dart';
+import '../services/igrf_service.dart';
 import '../services/magnetometer_service.dart';
 import '../services/nmea_parser_service.dart';
 import '../services/station_aggregation_service.dart';
+import '../theme/app_theme.dart';
+import '../widgets/app_bottom_nav.dart';
+import '../widgets/app_card.dart';
+import '../widgets/app_drawer.dart';
+import '../widgets/app_header.dart';
 import 'anomaly_map_screen.dart';
 
 /// Layar survei stasiun rover: perekaman diam, evaluasi mutu statistik, dan penyimpanan ke database.
@@ -50,17 +57,28 @@ class _StationSurveyScreenState extends State<StationSurveyScreen> {
   int _nextStationSequence = 1;
 
   final TextEditingController _surveyNameController = TextEditingController();
-  final TextEditingController _latController = TextEditingController(text: '-6.208800');
-  final TextEditingController _lonController = TextEditingController(text: '106.845600');
-  final TextEditingController _altController = TextEditingController(text: '25.0');
+  final TextEditingController _latController = TextEditingController(
+    text: '-6.208800',
+  );
+  final TextEditingController _lonController = TextEditingController(
+    text: '106.845600',
+  );
+  final TextEditingController _altController = TextEditingController(
+    text: '25.0',
+  );
 
   // Mode posisi: Grid Ruangan / Lapangan Lokal (Meter) vs GPS Lintang/Bujur
   bool _useRoomGrid = true;
-  final TextEditingController _localXController = TextEditingController(text: '0.0');
-  final TextEditingController _localYController = TextEditingController(text: '0.0');
+  final TextEditingController _localXController = TextEditingController(
+    text: '0.0',
+  );
+  final TextEditingController _localYController = TextEditingController(
+    text: '0.0',
+  );
 
   bool _useExternalGnss = false;
   NmeaPosition? _externalGnssPosition;
+  double? _horizontalAccuracyM;
 
   int _selectedDurationSeconds = 5;
   bool _showTechnicalDetails = false;
@@ -79,7 +97,8 @@ class _StationSurveyScreenState extends State<StationSurveyScreen> {
     _magService = widget.service ?? MagnetometerService();
     _database = widget.database ?? AppDatabase();
     _nmeaParser = widget.nmeaParser ?? const NmeaParserService();
-    _aggregationService = widget.aggregationService ??
+    _aggregationService =
+        widget.aggregationService ??
         StationAggregationService(
           maxStdDevNt: widget.maxStdDevNt,
           minSamples: widget.minSamples,
@@ -92,9 +111,14 @@ class _StationSurveyScreenState extends State<StationSurveyScreen> {
 
   Future<void> _loadActiveCalibration() async {
     try {
-      final profile = await _database.getLatestCalibrationProfile('default-device');
+      final profile = await _database.getLatestCalibrationProfile(
+        'default-device',
+      );
       if (profile != null && mounted) {
-        final elements = profile.matrixA.split(',').map((s) => double.parse(s.trim())).toList();
+        final elements = profile.matrixA
+            .split(',')
+            .map((s) => double.parse(s.trim()))
+            .toList();
         setState(() {
           _activeCalibration = EllipsoidCalibrationResult(
             offsetMicroT: [
@@ -142,9 +166,9 @@ class _StationSurveyScreenState extends State<StationSurveyScreen> {
     );
 
     const defaultSurveyId = 'survey_default_rover';
-    final existing = await (_database.select(_database.surveys)
-          ..where((tbl) => tbl.id.equals(defaultSurveyId)))
-        .getSingleOrNull();
+    final existing = await (_database.select(
+      _database.surveys,
+    )..where((tbl) => tbl.id.equals(defaultSurveyId))).getSingleOrNull();
 
     if (existing == null) {
       final now = DateTime.now();
@@ -161,16 +185,17 @@ class _StationSurveyScreenState extends State<StationSurveyScreen> {
     }
 
     // Ambil stasiun terakhir untuk auto-increment sequenceNumber
-    final lastStations = await (_database.select(_database.stations)
-          ..where((tbl) => tbl.surveyId.equals(defaultSurveyId))
-          ..orderBy([
-            (tbl) => OrderingTerm(
+    final lastStations =
+        await (_database.select(_database.stations)
+              ..where((tbl) => tbl.surveyId.equals(defaultSurveyId))
+              ..orderBy([
+                (tbl) => OrderingTerm(
                   expression: tbl.sequenceNumber,
                   mode: OrderingMode.desc,
-                )
-          ])
-          ..limit(1))
-        .get();
+                ),
+              ])
+              ..limit(1))
+            .get();
 
     final nextSeq = lastStations.isNotEmpty
         ? lastStations.first.sequenceNumber + 1
@@ -265,7 +290,9 @@ class _StationSurveyScreenState extends State<StationSurveyScreen> {
           longitude: Value(lon),
           localX: Value(localX),
           localY: Value(localY),
-          environmentNotes: Value('Status: ${res.qualityFlag} - ${res.statusReason}'),
+          environmentNotes: Value(
+            'Status: ${res.qualityFlag} - ${res.statusReason}',
+          ),
         ),
       );
 
@@ -278,7 +305,9 @@ class _StationSurveyScreenState extends State<StationSurveyScreen> {
           totalFieldStdNt: res.stdDevTotalFieldNt,
           sampleCount: res.sampleCount,
           isAccepted: res.isAccepted,
-          rejectionReason: res.isAccepted ? const Value.absent() : Value(res.statusReason),
+          rejectionReason: res.isAccepted
+              ? const Value.absent()
+              : Value(res.statusReason),
         ),
       );
 
@@ -353,6 +382,74 @@ class _StationSurveyScreenState extends State<StationSurveyScreen> {
     }
   }
 
+  /// Perbarui Kunci GPS: baca posisi GPS HP saat ini (lat/bujur/elevasi +
+  /// akurasi horizontal) dan isi field koordinat. Tidak mengubah logika
+  /// perekaman magnetik.
+  Future<void> _refreshGpsPosition() async {
+    try {
+      var permission = await Geolocator.checkPermission();
+      if (permission == LocationPermission.denied) {
+        permission = await Geolocator.requestPermission();
+      }
+      if (permission == LocationPermission.denied ||
+          permission == LocationPermission.deniedForever) {
+        throw StateError('Izin lokasi GPS ditolak');
+      }
+      final serviceEnabled = await Geolocator.isLocationServiceEnabled();
+      if (!serviceEnabled) {
+        throw StateError('GPS belum aktif di perangkat');
+      }
+
+      final pos = await Geolocator.getCurrentPosition(
+        locationSettings: const LocationSettings(
+          accuracy: LocationAccuracy.best,
+          timeLimit: Duration(seconds: 10),
+        ),
+      );
+      if (!mounted) return;
+
+      setState(() {
+        _latController.text = pos.latitude.toStringAsFixed(6);
+        _lonController.text = pos.longitude.toStringAsFixed(6);
+        _altController.text = pos.altitude.toStringAsFixed(1);
+        _horizontalAccuracyM = pos.accuracy;
+      });
+
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Kunci GPS diperbarui'
+              '${_horizontalAccuracyM != null ? ' • Akurasi ±${_horizontalAccuracyM!.toStringAsFixed(1)} m' : ''}',
+            ),
+            backgroundColor: AppColors.limeDark,
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Gagal memperbarui GPS: $e'),
+            backgroundColor: Colors.red,
+          ),
+        );
+      }
+    }
+  }
+
+  Future<void> _saveAndOpenMap() async {
+    await _saveStationToDatabase();
+    if (!mounted || !_isSaved) return;
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) =>
+            AnomalyMapScreen(database: _database, service: _magService),
+      ),
+    );
+  }
+
   void _applyNmeaSentence(String sentence) {
     final pos = _nmeaParser.parseSentence(sentence);
     if (pos != null) {
@@ -368,7 +465,8 @@ class _StationSurveyScreenState extends State<StationSurveyScreen> {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-                'Posisi GNSS diperbarui: ${pos.fixQuality.label} (HDOP: ${pos.hdop ?? "-"})'),
+              'Posisi GNSS diperbarui: ${pos.fixQuality.label} (HDOP: ${pos.hdop ?? "-"})',
+            ),
             backgroundColor: Colors.green.shade700,
           ),
         );
@@ -487,7 +585,9 @@ class _StationSurveyScreenState extends State<StationSurveyScreen> {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
-            content: Text('Survei berhasil direset! Anda dapat mulai merekam dari Titik 1.'),
+            content: Text(
+              'Survei berhasil direset! Anda dapat mulai merekam dari Titik 1.',
+            ),
             backgroundColor: Colors.green,
           ),
         );
@@ -510,7 +610,9 @@ class _StationSurveyScreenState extends State<StationSurveyScreen> {
             Text('Hapus Titik Terakhir?'),
           ],
         ),
-        content: Text('Hapus Titik #$lastSeq dari database? Tindakan ini tidak dapat dibatalkan.'),
+        content: Text(
+          'Hapus Titik #$lastSeq dari database? Tindakan ini tidak dapat dibatalkan.',
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx, false),
@@ -554,9 +656,13 @@ class _StationSurveyScreenState extends State<StationSurveyScreen> {
     final textSecondary = isDark ? Colors.white70 : Colors.black54;
 
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('Survei Stasiun Rover'),
-        centerTitle: true,
+      drawer: AppDrawer(
+        current: AppDrawerPage.survei,
+        database: _database,
+        service: _magService,
+      ),
+      appBar: AppHeader(
+        title: 'Survei Rover',
         actions: [
           if (_nextStationSequence > 1)
             IconButton(
@@ -565,7 +671,10 @@ class _StationSurveyScreenState extends State<StationSurveyScreen> {
               onPressed: _deleteLastStation,
             ),
           IconButton(
-            icon: const Icon(Icons.delete_outline, color: Colors.redAccent),
+            icon: const Icon(
+              Icons.delete_outline,
+              color: AppColors.warningOrange,
+            ),
             tooltip: 'Reset Semua Titik Survei',
             onPressed: _confirmResetSurvey,
           ),
@@ -580,44 +689,28 @@ class _StationSurveyScreenState extends State<StationSurveyScreen> {
             _buildStepIndicator(theme),
 
             // Card 1: Info Titik & Koordinat (Langkah 1)
-            Card(
-              elevation: 2,
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+            AppCard(
+              padding: EdgeInsets.zero,
               child: Padding(
                 padding: const EdgeInsets.all(16),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    Wrap(
+                      alignment: WrapAlignment.spaceBetween,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      spacing: 8,
+                      runSpacing: 8,
                       children: [
-                        Row(
-                          children: [
-                            Container(
-                              padding: const EdgeInsets.all(6),
-                              decoration: BoxDecoration(
-                                color: theme.colorScheme.primaryContainer,
-                                shape: BoxShape.circle,
-                              ),
-                              child: Text(
-                                '1',
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.bold,
-                                  color: theme.colorScheme.onPrimaryContainer,
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            Text(
-                              _activeSurveyName,
-                              style: TextStyle(
-                                fontSize: 15,
-                                fontWeight: FontWeight.bold,
-                                color: textPrimary,
-                              ),
-                            ),
-                          ],
+                        Text(
+                          _activeSurveyName,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.bold,
+                            color: textPrimary,
+                          ),
                         ),
                         Container(
                           padding: const EdgeInsets.symmetric(
@@ -625,14 +718,18 @@ class _StationSurveyScreenState extends State<StationSurveyScreen> {
                             vertical: 4,
                           ),
                           decoration: BoxDecoration(
-                            color: isDark ? Colors.blue.shade900 : Colors.blue.shade100,
+                            color: isDark
+                                ? Colors.blue.shade900
+                                : Colors.blue.shade100,
                             borderRadius: BorderRadius.circular(12),
                           ),
                           child: Text(
                             'Stasiun #$_nextStationSequence',
                             style: TextStyle(
                               fontWeight: FontWeight.bold,
-                              color: isDark ? Colors.blue.shade100 : Colors.blue.shade900,
+                              color: isDark
+                                  ? Colors.blue.shade100
+                                  : Colors.blue.shade900,
                             ),
                           ),
                         ),
@@ -641,7 +738,11 @@ class _StationSurveyScreenState extends State<StationSurveyScreen> {
                     const Divider(height: 20),
                     Text(
                       'Mode Penentuan Posisi:',
-                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: textPrimary),
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.bold,
+                        color: textPrimary,
+                      ),
                     ),
                     const SizedBox(height: 6),
                     SizedBox(
@@ -650,12 +751,18 @@ class _StationSurveyScreenState extends State<StationSurveyScreen> {
                         segments: const [
                           ButtonSegment(
                             value: true,
-                            label: Text('Grid Ruangan (Meter)', style: TextStyle(fontSize: 11)),
+                            label: Text(
+                              'Grid Ruangan (Meter)',
+                              style: TextStyle(fontSize: 11),
+                            ),
                             icon: Icon(Icons.grid_4x4, size: 14),
                           ),
                           ButtonSegment(
                             value: false,
-                            label: Text('Koordinat GPS', style: TextStyle(fontSize: 11)),
+                            label: Text(
+                              'Koordinat GPS',
+                              style: TextStyle(fontSize: 11),
+                            ),
                             icon: Icon(Icons.gps_fixed, size: 14),
                           ),
                         ],
@@ -672,7 +779,11 @@ class _StationSurveyScreenState extends State<StationSurveyScreen> {
                           Expanded(
                             child: TextField(
                               controller: _localXController,
-                              keyboardType: const TextInputType.numberWithOptions(decimal: true, signed: true),
+                              keyboardType:
+                                  const TextInputType.numberWithOptions(
+                                    decimal: true,
+                                    signed: true,
+                                  ),
                               decoration: const InputDecoration(
                                 labelText: 'Posisi X (Meter)',
                                 hintText: '0.0',
@@ -685,7 +796,11 @@ class _StationSurveyScreenState extends State<StationSurveyScreen> {
                           Expanded(
                             child: TextField(
                               controller: _localYController,
-                              keyboardType: const TextInputType.numberWithOptions(decimal: true, signed: true),
+                              keyboardType:
+                                  const TextInputType.numberWithOptions(
+                                    decimal: true,
+                                    signed: true,
+                                  ),
                               decoration: const InputDecoration(
                                 labelText: 'Posisi Y (Meter)',
                                 hintText: '0.0',
@@ -708,7 +823,10 @@ class _StationSurveyScreenState extends State<StationSurveyScreen> {
                         children: [
                           ActionChip(
                             avatar: const Icon(Icons.south_west, size: 14),
-                            label: const Text('Pojok Kiri Bawah (0,0)', style: TextStyle(fontSize: 11)),
+                            label: const Text(
+                              '(0,0) Kiri Bawah',
+                              style: TextStyle(fontSize: 11),
+                            ),
                             onPressed: () {
                               setState(() {
                                 _localXController.text = '0.0';
@@ -718,7 +836,10 @@ class _StationSurveyScreenState extends State<StationSurveyScreen> {
                           ),
                           ActionChip(
                             avatar: const Icon(Icons.south_east, size: 14),
-                            label: const Text('Pojok Kanan Bawah (4,0)', style: TextStyle(fontSize: 11)),
+                            label: const Text(
+                              '(4,0) Kanan Bawah',
+                              style: TextStyle(fontSize: 11),
+                            ),
                             onPressed: () {
                               setState(() {
                                 _localXController.text = '4.0';
@@ -728,7 +849,10 @@ class _StationSurveyScreenState extends State<StationSurveyScreen> {
                           ),
                           ActionChip(
                             avatar: const Icon(Icons.north_east, size: 14),
-                            label: const Text('Pojok Kanan Atas (4,4)', style: TextStyle(fontSize: 11)),
+                            label: const Text(
+                              '(4,4) Kanan Atas',
+                              style: TextStyle(fontSize: 11),
+                            ),
                             onPressed: () {
                               setState(() {
                                 _localXController.text = '4.0';
@@ -738,7 +862,10 @@ class _StationSurveyScreenState extends State<StationSurveyScreen> {
                           ),
                           ActionChip(
                             avatar: const Icon(Icons.north_west, size: 14),
-                            label: const Text('Pojok Kiri Atas (0,4)', style: TextStyle(fontSize: 11)),
+                            label: const Text(
+                              '(0,4) Kiri Atas',
+                              style: TextStyle(fontSize: 11),
+                            ),
                             onPressed: () {
                               setState(() {
                                 _localXController.text = '0.0';
@@ -748,7 +875,10 @@ class _StationSurveyScreenState extends State<StationSurveyScreen> {
                           ),
                           ActionChip(
                             avatar: const Icon(Icons.crop_free, size: 14),
-                            label: const Text('Tengah (2,2)', style: TextStyle(fontSize: 11)),
+                            label: const Text(
+                              '(2,2) Tengah',
+                              style: TextStyle(fontSize: 11),
+                            ),
                             onPressed: () {
                               setState(() {
                                 _localXController.text = '2.0';
@@ -759,9 +889,15 @@ class _StationSurveyScreenState extends State<StationSurveyScreen> {
                         ],
                       ),
                     ] else ...[
+                      _buildGpsInfoPanel(textPrimary, textSecondary),
+                      const SizedBox(height: 12),
                       Text(
                         'Sumber Posisi (GPS):',
-                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: textPrimary),
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.bold,
+                          color: textPrimary,
+                        ),
                       ),
                       const SizedBox(height: 6),
                       SizedBox(
@@ -770,12 +906,18 @@ class _StationSurveyScreenState extends State<StationSurveyScreen> {
                           segments: const [
                             ButtonSegment(
                               value: false,
-                              label: Text('GPS HP Internal', style: TextStyle(fontSize: 11)),
+                              label: Text(
+                                'GPS HP Internal',
+                                style: TextStyle(fontSize: 11),
+                              ),
                               icon: Icon(Icons.smartphone, size: 14),
                             ),
                             ButtonSegment(
                               value: true,
-                              label: Text('NMEA Eksternal', style: TextStyle(fontSize: 11)),
+                              label: Text(
+                                'NMEA Eksternal',
+                                style: TextStyle(fontSize: 11),
+                              ),
                               icon: Icon(Icons.bluetooth, size: 14),
                             ),
                           ],
@@ -808,8 +950,12 @@ class _StationSurveyScreenState extends State<StationSurveyScreen> {
                                     : Icons.gps_not_fixed,
                                 size: 20,
                                 color: _externalGnssPosition != null
-                                    ? (isDark ? Colors.greenAccent : Colors.green.shade700)
-                                    : (isDark ? Colors.orangeAccent : Colors.orange.shade700),
+                                    ? (isDark
+                                          ? Colors.greenAccent
+                                          : Colors.green.shade700)
+                                    : (isDark
+                                          ? Colors.orangeAccent
+                                          : Colors.orange.shade700),
                               ),
                               const SizedBox(width: 8),
                               Expanded(
@@ -820,19 +966,29 @@ class _StationSurveyScreenState extends State<StationSurveyScreen> {
                                       _externalGnssPosition != null
                                           ? 'Fix: ${_externalGnssPosition!.fixQuality.label} (Sat: ${_externalGnssPosition!.satellites ?? "-"}, HDOP: ${_externalGnssPosition!.hdop ?? "-"})'
                                           : 'Belum ada kalimat NMEA terhubung',
-                                      style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: textPrimary),
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.bold,
+                                        color: textPrimary,
+                                      ),
                                     ),
                                     if (_externalGnssPosition != null)
                                       Text(
                                         'Alt: ${_externalGnssPosition!.altitudeM?.toStringAsFixed(1) ?? "-"}m • Tipe: ${_externalGnssPosition!.sentenceType}',
-                                        style: TextStyle(fontSize: 10, color: textSecondary),
+                                        style: TextStyle(
+                                          fontSize: 10,
+                                          color: textSecondary,
+                                        ),
                                       ),
                                   ],
                                 ),
                               ),
                               TextButton.icon(
                                 icon: const Icon(Icons.input, size: 16),
-                                label: const Text('Input NMEA', style: TextStyle(fontSize: 11)),
+                                label: const Text(
+                                  'Input NMEA',
+                                  style: TextStyle(fontSize: 11),
+                                ),
                                 onPressed: _showNmeaInputDialog,
                               ),
                             ],
@@ -842,7 +998,11 @@ class _StationSurveyScreenState extends State<StationSurveyScreen> {
                       const SizedBox(height: 12),
                       Text(
                         'Koordinat Lokasi Stasiun:',
-                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: textPrimary),
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.bold,
+                          color: textPrimary,
+                        ),
                       ),
                       const SizedBox(height: 8),
                       Row(
@@ -893,9 +1053,8 @@ class _StationSurveyScreenState extends State<StationSurveyScreen> {
             const SizedBox(height: 16),
 
             // Card 2: Perekaman Diam Real-Time (Langkah 2)
-            Card(
-              elevation: 2,
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+            AppCard(
+              padding: EdgeInsets.zero,
               child: Padding(
                 padding: const EdgeInsets.all(16),
                 child: Column(
@@ -920,10 +1079,14 @@ class _StationSurveyScreenState extends State<StationSurveyScreen> {
                         ),
                         const SizedBox(width: 8),
                         Icon(
-                          _isRecording ? Icons.hourglass_top_rounded : Icons.pan_tool_alt_outlined,
+                          _isRecording
+                              ? Icons.hourglass_top_rounded
+                              : Icons.pan_tool_alt_outlined,
                           color: _isRecording
                               ? (isDark ? Colors.amberAccent : Colors.indigo)
-                              : (isDark ? Colors.tealAccent : Colors.teal.shade700),
+                              : (isDark
+                                    ? Colors.tealAccent
+                                    : Colors.teal.shade700),
                           size: 22,
                         ),
                         const SizedBox(width: 8),
@@ -931,12 +1094,14 @@ class _StationSurveyScreenState extends State<StationSurveyScreen> {
                           child: Text(
                             _isRecording
                                 ? 'Merekam... Tahan HP Diam! ($_remainingSeconds s)'
-                                : 'Pegang HP Diam & Tenang di Titik Ini',
+                                : 'Pegang HP Diam & Tenang',
                             style: TextStyle(
                               fontSize: 14,
                               fontWeight: FontWeight.bold,
                               color: _isRecording
-                                  ? (isDark ? Colors.amberAccent : Colors.indigo)
+                                  ? (isDark
+                                        ? Colors.amberAccent
+                                        : Colors.indigo)
                                   : textPrimary,
                             ),
                           ),
@@ -944,13 +1109,26 @@ class _StationSurveyScreenState extends State<StationSurveyScreen> {
                       ],
                     ),
                     const SizedBox(height: 12),
+                    const Text(
+                      '100 sampel per detik (100 Hz)',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w500,
+                        color: AppColors.textSecondary,
+                      ),
+                    ),
+                    const SizedBox(height: 12),
                     if (_isRecording) ...[
                       LinearProgressIndicator(
-                        value: (_selectedDurationSeconds - _remainingSeconds) /
+                        value:
+                            (_selectedDurationSeconds - _remainingSeconds) /
                             _selectedDurationSeconds,
                         minHeight: 10,
                         borderRadius: BorderRadius.circular(5),
-                        backgroundColor: isDark ? Colors.grey.shade800 : Colors.grey.shade200,
+                        backgroundColor: isDark
+                            ? Colors.grey.shade800
+                            : Colors.grey.shade200,
                         valueColor: AlwaysStoppedAnimation<Color>(
                           isDark ? Colors.tealAccent : Colors.indigo,
                         ),
@@ -966,27 +1144,46 @@ class _StationSurveyScreenState extends State<StationSurveyScreen> {
                         children: [
                           Text(
                             'Waktu Uji:',
-                            style: TextStyle(fontSize: 12, color: textSecondary, fontWeight: FontWeight.w500),
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: textSecondary,
+                              fontWeight: FontWeight.w500,
+                            ),
                           ),
                           ChoiceChip(
-                            label: const Text('5 Detik (Cepat)', style: TextStyle(fontSize: 11)),
+                            label: const Text(
+                              '5 Detik',
+                              style: TextStyle(fontSize: 11),
+                            ),
                             selected: _selectedDurationSeconds == 5,
                             onSelected: (sel) {
-                              if (sel) setState(() => _selectedDurationSeconds = 5);
+                              if (sel) {
+                                setState(() => _selectedDurationSeconds = 5);
+                              }
                             },
                           ),
                           ChoiceChip(
-                            label: const Text('10 Detik', style: TextStyle(fontSize: 11)),
+                            label: const Text(
+                              '10 Detik',
+                              style: TextStyle(fontSize: 11),
+                            ),
                             selected: _selectedDurationSeconds == 10,
                             onSelected: (sel) {
-                              if (sel) setState(() => _selectedDurationSeconds = 10);
+                              if (sel) {
+                                setState(() => _selectedDurationSeconds = 10);
+                              }
                             },
                           ),
                           ChoiceChip(
-                            label: const Text('30 Detik', style: TextStyle(fontSize: 11)),
+                            label: const Text(
+                              '30 Detik',
+                              style: TextStyle(fontSize: 11),
+                            ),
                             selected: _selectedDurationSeconds == 30,
                             onSelected: (sel) {
-                              if (sel) setState(() => _selectedDurationSeconds = 30);
+                              if (sel) {
+                                setState(() => _selectedDurationSeconds = 30);
+                              }
                             },
                           ),
                         ],
@@ -994,19 +1191,23 @@ class _StationSurveyScreenState extends State<StationSurveyScreen> {
                       const SizedBox(height: 12),
                     ],
                     Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceAround,
                       children: [
-                        _buildStatBox(
-                          'Sampel Terkumpul',
-                          '${_stationSamples.length}',
-                          Icons.data_usage,
-                          theme,
+                        Expanded(
+                          child: _buildStatBox(
+                            'Sampel Terkumpul',
+                            '${_stationSamples.length} Sampel',
+                            Icons.data_usage,
+                            theme,
+                          ),
                         ),
-                        _buildStatBox(
-                          'Target Waktu',
-                          '${_selectedDurationSeconds}s',
-                          Icons.timer_outlined,
-                          theme,
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: _buildStatBox(
+                            'Target Waktu',
+                            '$_selectedDurationSeconds Detik',
+                            Icons.timer_outlined,
+                            theme,
+                          ),
                         ),
                       ],
                     ),
@@ -1022,16 +1223,15 @@ class _StationSurveyScreenState extends State<StationSurveyScreen> {
               label: Text(
                 _isRecording
                     ? 'Sedang Merekam... Mohon Tahan Diam ($_remainingSeconds s)'
-                    : 'Mulai Rekam Titik Stasiun ($_selectedDurationSeconds Detik)',
-                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                    : 'Mulai Rekam Titik ($_selectedDurationSeconds Detik)',
+                style: const TextStyle(
+                  fontWeight: FontWeight.bold,
+                  fontSize: 15,
+                ),
               ),
               style: ElevatedButton.styleFrom(
                 padding: const EdgeInsets.symmetric(vertical: 16),
-                backgroundColor: _isRecording
-                    ? (isDark ? Colors.grey.shade800 : Colors.grey)
-                    : theme.colorScheme.primary,
-                foregroundColor: theme.colorScheme.onPrimary,
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                minimumSize: const Size.fromHeight(54),
               ),
               onPressed: _isRecording ? null : _startStationRecording,
             ),
@@ -1044,35 +1244,49 @@ class _StationSurveyScreenState extends State<StationSurveyScreen> {
 
               // Tombol Simpan / Ulangi / Lanjut
               if (res.isAccepted) ...[
-                if (!_isSaved)
+                if (!_isSaved) ...[
                   ElevatedButton.icon(
-                    icon: const Icon(Icons.save),
-                    label: Text(
-                      'Simpan Titik Stasiun #$_nextStationSequence ke Database',
-                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                    icon: const Icon(Icons.map_outlined),
+                    label: const Text(
+                      'Simpan & Lihat di Peta 2D',
+                      style: TextStyle(
+                        fontWeight: FontWeight.bold,
+                        fontSize: 14,
+                      ),
                     ),
                     style: ElevatedButton.styleFrom(
                       padding: const EdgeInsets.symmetric(vertical: 16),
-                      backgroundColor: Colors.green.shade700,
-                      foregroundColor: Colors.white,
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                      minimumSize: const Size.fromHeight(52),
                     ),
-                    onPressed: _saveStationToDatabase,
-                  )
-                else
+                    onPressed: _saveAndOpenMap,
+                  ),
+                  const SizedBox(height: 8),
+                  OutlinedButton.icon(
+                    icon: const Icon(Icons.refresh),
+                    label: const Text(
+                      'Ulangi Perekaman',
+                      style: TextStyle(
+                        fontWeight: FontWeight.bold,
+                        fontSize: 14,
+                      ),
+                    ),
+                    style: OutlinedButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(vertical: 16),
+                      minimumSize: const Size.fromHeight(52),
+                    ),
+                    onPressed: _startStationRecording,
+                  ),
+                ] else
                   _buildPostSaveActions(theme),
               ] else
                 ElevatedButton.icon(
                   icon: const Icon(Icons.refresh),
                   label: const Text(
-                    'Ulangi Rekam Titik (Tahan HP Diam)',
+                    'Ulangi Perekaman',
                     style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
                   ),
                   style: ElevatedButton.styleFrom(
                     padding: const EdgeInsets.symmetric(vertical: 16),
-                    backgroundColor: Colors.deepOrange.shade700,
-                    foregroundColor: Colors.white,
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                   ),
                   onPressed: _startStationRecording,
                 ),
@@ -1080,60 +1294,195 @@ class _StationSurveyScreenState extends State<StationSurveyScreen> {
           ],
         ),
       ),
+      bottomNavigationBar: AppBottomNav(
+        current: AppNavTab.survei,
+        database: _database,
+        service: _magService,
+      ),
+    );
+  }
+
+  Widget _buildGpsInfoPanel(Color textPrimary, Color textSecondary) {
+    String deg(String raw) {
+      final v = double.tryParse(raw.trim());
+      if (v == null) return raw;
+      return v.toStringAsFixed(6);
+    }
+
+    String number1(String raw) {
+      final v = double.tryParse(raw.trim());
+      if (v == null) return raw;
+      return v.toStringAsFixed(1);
+    }
+
+    int? utmZone() {
+      final lon = double.tryParse(_lonController.text.trim());
+      if (lon == null) return null;
+      final zone = ((lon + 180.0) / 6.0).floor() + 1;
+      return zone.clamp(1, 60);
+    }
+
+    String hemisphere() {
+      final lat = double.tryParse(_latController.text.trim());
+      if (lat == null) return '';
+      return lat < 0 ? 'S' : 'N';
+    }
+
+    final zone = utmZone();
+    final satellites = _externalGnssPosition?.satellites;
+    final accuracy = _horizontalAccuracyM;
+    final elevation = number1(_altController.text);
+    final zoneLabel = zone == null ? '—' : '$zone${hemisphere()}';
+
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: AppColors.limePill,
+        borderRadius: BorderRadius.circular(AppRadius.small),
+        border: Border.all(color: AppColors.cardBorder),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.gps_fixed, size: 17, color: AppColors.limeDark),
+              const SizedBox(width: 6),
+              const Expanded(
+                child: Text(
+                  'Kunci Satelit GNSS',
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    color: AppColors.limeDark,
+                  ),
+                ),
+              ),
+              Text(
+                satellites == null ? '— Satelit' : '$satellites Satelit',
+                style: const TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                  color: AppColors.limeDark,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          _gpsInfoRow(
+            'Lintang',
+            '${deg(_latController.text)}°',
+            textPrimary,
+            textSecondary,
+          ),
+          _gpsInfoRow(
+            'Bujur',
+            '${deg(_lonController.text)}°',
+            textPrimary,
+            textSecondary,
+          ),
+          _gpsInfoRow(
+            'Akurasi Horizontal',
+            accuracy == null
+                ? '±— Meter'
+                : '±${accuracy.toStringAsFixed(1)} Meter',
+            textPrimary,
+            textSecondary,
+          ),
+          _gpsInfoRow(
+            'Elevasi & Zona',
+            '$elevation m • $zoneLabel',
+            textPrimary,
+            textSecondary,
+          ),
+          const SizedBox(height: 10),
+          SizedBox(
+            width: double.infinity,
+            child: OutlinedButton.icon(
+              icon: const Icon(Icons.refresh, size: 17),
+              label: const Text('Perbarui Kunci GPS'),
+              onPressed: _refreshGpsPosition,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _gpsInfoRow(
+    String label,
+    String value,
+    Color textPrimary,
+    Color textSecondary,
+  ) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          Text(label, style: TextStyle(fontSize: 12, color: textSecondary)),
+          Flexible(
+            child: Text(
+              value,
+              style: AppTypography.mono(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: textPrimary,
+              ),
+              textAlign: TextAlign.right,
+            ),
+          ),
+        ],
+      ),
     );
   }
 
   Widget _buildStepIndicator(ThemeData theme) {
-    final isDark = theme.brightness == Brightness.dark;
-    final currentStep = _isSaved ? 3 : (_aggregationResult != null ? 3 : (_isRecording ? 2 : 1));
+    final currentStep = _isSaved
+        ? 3
+        : (_aggregationResult != null ? 3 : (_isRecording ? 2 : 1));
 
-    Widget stepPill(int stepNumber, String title, IconData icon, bool isActive, bool isDone) {
-      Color bg;
-      Color fg;
-      if (isDone) {
-        bg = Colors.green.shade700;
-        fg = Colors.white;
-      } else if (isActive) {
-        bg = theme.colorScheme.primary;
-        fg = theme.colorScheme.onPrimary;
-      } else {
-        bg = isDark ? Colors.grey.shade900 : Colors.grey.shade200;
-        fg = isDark ? Colors.grey.shade400 : Colors.grey.shade700;
-      }
+    Widget stepPill(int stepNumber, String title, bool isActive, bool isDone) {
+      final selected = isActive || isDone;
+      final bg = isDone
+          ? AppColors.limeDark
+          : (isActive
+                ? AppColors.lime
+                : AppColors.cardBorder.withValues(alpha: 0.5));
+      final fg = isDone
+          ? Colors.white
+          : (isActive ? AppColors.limeDarker : AppColors.textSecondary);
 
       return Expanded(
-        child: Container(
-          margin: const EdgeInsets.symmetric(horizontal: 2),
-          padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 4),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 180),
+          margin: const EdgeInsets.symmetric(horizontal: 3),
+          padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 6),
           decoration: BoxDecoration(
             color: bg,
-            borderRadius: BorderRadius.circular(8),
+            borderRadius: BorderRadius.circular(AppRadius.pill),
+            border: selected
+                ? Border.all(color: AppColors.limeDark.withValues(alpha: 0.3))
+                : null,
           ),
-          child: Column(
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Icon(isDone ? Icons.check : icon, size: 14, color: fg),
-                  const SizedBox(width: 4),
-                  Text(
-                    'Langkah $stepNumber',
-                    style: TextStyle(
-                      fontSize: 10,
-                      fontWeight: FontWeight.bold,
-                      color: fg,
-                    ),
+              if (isDone) ...[
+                const Icon(Icons.check, size: 13, color: Colors.white),
+                const SizedBox(width: 4),
+              ],
+              Flexible(
+                child: Text(
+                  '$stepNumber. $title',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                    color: fg,
                   ),
-                ],
-              ),
-              const SizedBox(height: 2),
-              Text(
-                title,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 9,
-                  color: fg,
                 ),
               ),
             ],
@@ -1146,12 +1495,172 @@ class _StationSurveyScreenState extends State<StationSurveyScreen> {
       margin: const EdgeInsets.only(bottom: 12),
       child: Row(
         children: [
-          stepPill(1, 'Posisi GPS', Icons.location_on, currentStep == 1, currentStep > 1),
-          stepPill(2, 'Rekam 5s', Icons.timer, currentStep == 2, currentStep > 2),
-          stepPill(3, 'Simpan Titik', Icons.save, currentStep == 3, _isSaved),
+          stepPill(1, 'Posisi', currentStep == 1, currentStep > 1),
+          stepPill(2, 'Rekam', currentStep == 2, currentStep > 2),
+          stepPill(3, 'Simpan', currentStep == 3, _isSaved),
         ],
       ),
     );
+  }
+
+  Widget _buildFigmaResultDetails(
+    StationAggregationResult res,
+    Color textPrimary,
+    Color textSecondary,
+  ) {
+    final components = res.calibratedMeanMicroT ?? res.rawMeanMicroT;
+    final bx = components.isNotEmpty ? components[0] : null;
+    final by = components.length > 1 ? components[1] : null;
+    final bz = components.length > 2 ? components[2] : null;
+
+    final sigmaMicroT = res.stdDevTotalFieldNt / 1000.0;
+    final meanMicroT = res.meanTotalFieldNt / 1000.0;
+    final targetSamples = _selectedDurationSeconds * 100; // 100 sampel/detik
+    final deltaTNt = _resultDeltaTNt(res);
+    final stationLabel = 'P$_nextStationSequence';
+    final positionLabel = _resultPositionLabel();
+
+    Widget row(String label, String value, {bool highlight = false}) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 4),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              flex: 4,
+              child: Text(
+                label,
+                style: TextStyle(fontSize: 12, color: textSecondary),
+              ),
+            ),
+            Expanded(
+              flex: 5,
+              child: Text(
+                value,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                  color: highlight ? AppColors.limeDark : textPrimary,
+                ),
+                textAlign: TextAlign.right,
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: AppColors.limePill,
+        borderRadius: BorderRadius.circular(AppRadius.small),
+        border: Border.all(color: AppColors.cardBorder),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            'Fluks rata-rata $_selectedDurationSeconds detik '
+            'σ = ${sigmaMicroT.toStringAsFixed(3)} µT',
+            style: const TextStyle(
+              fontSize: 13,
+              fontWeight: FontWeight.w700,
+              color: AppColors.limeDark,
+            ),
+          ),
+          const SizedBox(height: 8),
+          row(
+            'Fluks rata-rata',
+            '${res.meanTotalFieldNt.toStringAsFixed(3)} nT '
+                '(${meanMicroT.toStringAsFixed(2)} µT)',
+            highlight: true,
+          ),
+          row('Bx', _formatComponentMicroT(bx)),
+          row('By', _formatComponentMicroT(by)),
+          row('Bz', _formatComponentMicroT(bz)),
+          row('Koreksi Diurnal Base', '— (Tidak ada data base)'),
+          row(
+            'Anomali ΔT (IGRF-13)',
+            deltaTNt == null ? '—' : '${_formatSigned(deltaTNt)} nT',
+            highlight: deltaTNt != null,
+          ),
+          row('Status Kualitas', res.qualityFlag),
+          row('Progres', '${res.sampleCount}/$targetSamples'),
+          row('Stasiun', '$stationLabel • $positionLabel'),
+          const SizedBox(height: 4),
+          Text(
+            res.statusReason,
+            style: TextStyle(fontSize: 11, color: textSecondary, height: 1.3),
+          ),
+        ],
+      ),
+    );
+  }
+
+  String _formatComponentMicroT(double? value) {
+    if (value == null) return '—';
+    return '${_formatSigned(value)} µT';
+  }
+
+  static String _formatSigned(double value, {int digits = 1}) {
+    final s = value.abs().toStringAsFixed(digits);
+    return value >= 0 ? '+$s' : '-$s';
+  }
+
+  double? _resultDeltaTNt(StationAggregationResult res) {
+    try {
+      final double lat;
+      final double lon;
+      if (_useRoomGrid) {
+        final localX = double.tryParse(_localXController.text) ?? 0.0;
+        final localY = double.tryParse(_localYController.text) ?? 0.0;
+        lat = -6.208800 + (localY * 0.000009);
+        lon = 106.845600 + (localX * 0.000009);
+      } else {
+        final parsedLat = double.tryParse(_latController.text);
+        final parsedLon = double.tryParse(_lonController.text);
+        if (parsedLat == null || parsedLon == null) return null;
+        lat = parsedLat;
+        lon = parsedLon;
+      }
+
+      const igrf = IgrfService();
+      final fIgrfNt = igrf
+          .calculate(latitudeDeg: lat, longitudeDeg: lon, date: DateTime.now())
+          .fTotalNt;
+      return igrf.calculateDeltaTNt(
+        observedTotalFieldNt: res.meanTotalFieldNt,
+        // Koreksi diurnal base belum ada di stream stasiun ini.
+        diurnalCorrectionNt: null,
+        fIgrfNt: fIgrfNt,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  String _resultPositionLabel() {
+    if (!_useRoomGrid) {
+      final lat = _latController.text.trim();
+      final lon = _lonController.text.trim();
+      return 'GPS $lat, $lon';
+    }
+
+    final x = double.tryParse(_localXController.text) ?? 0.0;
+    final y = double.tryParse(_localYController.text) ?? 0.0;
+    final xs = x.toStringAsFixed(0);
+    final ys = y.toStringAsFixed(0);
+
+    String? named;
+    if (x == 0 && y == 0) named = 'Kiri Bawah';
+    if (x == 4 && y == 0) named = 'Kanan Bawah';
+    if (x == 4 && y == 4) named = 'Kanan Atas';
+    if (x == 0 && y == 4) named = 'Kiri Atas';
+    if (x == 2 && y == 2) named = 'Tengah';
+
+    final grid = '($xs,$ys)';
+    return named == null ? grid : '$grid $named';
   }
 
   Widget _buildResultCard(StationAggregationResult res, ThemeData theme) {
@@ -1182,7 +1691,9 @@ class _StationSurveyScreenState extends State<StationSurveyScreen> {
           Row(
             children: [
               Icon(
-                res.isAccepted ? Icons.check_circle : Icons.warning_amber_rounded,
+                res.isAccepted
+                    ? Icons.check_circle
+                    : Icons.warning_amber_rounded,
                 color: res.isAccepted
                     ? (isDark ? Colors.greenAccent : Colors.green.shade700)
                     : (isDark ? Colors.redAccent : Colors.red.shade700),
@@ -1208,22 +1719,20 @@ class _StationSurveyScreenState extends State<StationSurveyScreen> {
             res.isAccepted
                 ? 'Posisi HP tenang dan hasil pengukuran medan magnetik stabil.'
                 : 'Sensor mendeteksi HP bergerak saat merekam. Mohon tahan HP tetap diam dan tenang selama $_selectedDurationSeconds detik ya.',
-            style: TextStyle(
-              fontSize: 13,
-              color: textPrimary,
-              height: 1.4,
-            ),
+            style: TextStyle(fontSize: 13, color: textPrimary, height: 1.4),
           ),
-          Divider(
-            height: 20,
-            color: isDark ? Colors.white24 : Colors.black12,
-          ),
+          Divider(height: 20, color: isDark ? Colors.white24 : Colors.black12),
+          _buildFigmaResultDetails(res, textPrimary, textSecondary),
+          const SizedBox(height: 12),
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               Text(
                 'Kekuatan Medan Magnet:',
-                style: TextStyle(fontWeight: FontWeight.w600, color: textPrimary),
+                style: TextStyle(
+                  fontWeight: FontWeight.w600,
+                  color: textPrimary,
+                ),
               ),
               Text(
                 '${res.meanTotalFieldNt.toStringAsFixed(0)} nT',
@@ -1244,7 +1753,10 @@ class _StationSurveyScreenState extends State<StationSurveyScreen> {
               Text('Data Terkumpul:', style: TextStyle(color: textSecondary)),
               Text(
                 '${res.sampleCount} sampel ($_selectedDurationSeconds detik)',
-                style: TextStyle(color: textPrimary, fontWeight: FontWeight.w500),
+                style: TextStyle(
+                  color: textPrimary,
+                  fontWeight: FontWeight.w500,
+                ),
               ),
             ],
           ),
@@ -1255,7 +1767,9 @@ class _StationSurveyScreenState extends State<StationSurveyScreen> {
             Container(
               padding: const EdgeInsets.all(12),
               decoration: BoxDecoration(
-                color: isDark ? Colors.black38 : Colors.white.withValues(alpha: 0.8),
+                color: isDark
+                    ? Colors.black38
+                    : Colors.white.withValues(alpha: 0.8),
                 borderRadius: BorderRadius.circular(8),
                 border: Border.all(
                   color: isDark ? Colors.white12 : Colors.green.shade200,
@@ -1266,7 +1780,11 @@ class _StationSurveyScreenState extends State<StationSurveyScreen> {
                 children: [
                   Row(
                     children: [
-                      const Icon(Icons.lightbulb_outline, size: 16, color: Colors.amber),
+                      const Icon(
+                        Icons.lightbulb_outline,
+                        size: 16,
+                        color: Colors.amber,
+                      ),
                       const SizedBox(width: 6),
                       Text(
                         'Arti & Manfaat Hasil Titik Ini:',
@@ -1281,12 +1799,20 @@ class _StationSurveyScreenState extends State<StationSurveyScreen> {
                   const SizedBox(height: 6),
                   Text(
                     '• Nilai ${res.meanTotalFieldNt.toStringAsFixed(0)} nT: ${_interpretMagneticValue(res.meanTotalFieldNt)}',
-                    style: TextStyle(fontSize: 11, color: textSecondary, height: 1.3),
+                    style: TextStyle(
+                      fontSize: 11,
+                      color: textSecondary,
+                      height: 1.3,
+                    ),
                   ),
                   const SizedBox(height: 4),
                   Text(
                     '• Untuk apa data ini? Data ini dicatat sebagai Titik Stasiun #$_nextStationSequence. Untuk membentuk Peta Sebaran Batuan/Logam 2D, lakukan rekam di minimal 3–5 titik berbeda (misal bergeser beberapa langkah).',
-                    style: TextStyle(fontSize: 11, color: textSecondary, height: 1.3),
+                    style: TextStyle(
+                      fontSize: 11,
+                      color: textSecondary,
+                      height: 1.3,
+                    ),
                   ),
                 ],
               ),
@@ -1310,7 +1836,9 @@ class _StationSurveyScreenState extends State<StationSurveyScreen> {
                         : 'Lihat Rincian Teknis Geofisika ▼',
                     style: TextStyle(
                       fontSize: 12,
-                      color: isDark ? Colors.lightBlueAccent : Colors.indigo.shade700,
+                      color: isDark
+                          ? Colors.lightBlueAccent
+                          : Colors.indigo.shade700,
                       fontWeight: FontWeight.bold,
                     ),
                   ),
@@ -1319,7 +1847,10 @@ class _StationSurveyScreenState extends State<StationSurveyScreen> {
             ),
           ),
           if (_showTechnicalDetails) ...[
-            Divider(height: 16, color: isDark ? Colors.white24 : Colors.black12),
+            Divider(
+              height: 16,
+              color: isDark ? Colors.white24 : Colors.black12,
+            ),
             _buildResultRow(
               'Simpangan Baku (σ):',
               '${res.stdDevTotalFieldNt.toStringAsFixed(1)} nT (Batas < 1000 nT)',
@@ -1369,7 +1900,9 @@ class _StationSurveyScreenState extends State<StationSurveyScreen> {
                   style: TextStyle(
                     fontWeight: FontWeight.bold,
                     fontSize: 13,
-                    color: isDark ? Colors.green.shade100 : Colors.green.shade900,
+                    color: isDark
+                        ? Colors.green.shade100
+                        : Colors.green.shade900,
                   ),
                 ),
               ),
@@ -1386,7 +1919,9 @@ class _StationSurveyScreenState extends State<StationSurveyScreen> {
               padding: const EdgeInsets.symmetric(vertical: 14),
               backgroundColor: Colors.green.shade700,
               foregroundColor: Colors.white,
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(8),
+              ),
             ),
             onPressed: () {
               setState(() {
@@ -1405,11 +1940,15 @@ class _StationSurveyScreenState extends State<StationSurveyScreen> {
             ),
             style: OutlinedButton.styleFrom(
               padding: const EdgeInsets.symmetric(vertical: 12),
-              foregroundColor: isDark ? Colors.tealAccent : Colors.teal.shade800,
+              foregroundColor: isDark
+                  ? Colors.tealAccent
+                  : Colors.teal.shade800,
               side: BorderSide(
                 color: isDark ? Colors.tealAccent : Colors.teal.shade700,
               ),
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(8),
+              ),
             ),
             onPressed: () {
               Navigator.push(
@@ -1438,18 +1977,27 @@ class _StationSurveyScreenState extends State<StationSurveyScreen> {
     }
   }
 
-  Widget _buildStatBox(String label, String value, IconData icon, ThemeData theme) {
+  Widget _buildStatBox(
+    String label,
+    String value,
+    IconData icon,
+    ThemeData theme,
+  ) {
     final isDark = theme.brightness == Brightness.dark;
     return Column(
       children: [
         Icon(icon, color: isDark ? Colors.tealAccent : Colors.teal.shade700),
         const SizedBox(height: 4),
-        Text(
-          value,
-          style: TextStyle(
-            fontSize: 18,
-            fontWeight: FontWeight.bold,
-            color: theme.colorScheme.onSurface,
+        FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Text(
+            value,
+            maxLines: 1,
+            style: TextStyle(
+              fontSize: 18,
+              fontWeight: FontWeight.bold,
+              color: theme.colorScheme.onSurface,
+            ),
           ),
         ),
         Text(
@@ -1463,7 +2011,12 @@ class _StationSurveyScreenState extends State<StationSurveyScreen> {
     );
   }
 
-  Widget _buildResultRow(String label, String value, Color labelColor, Color valueColor) {
+  Widget _buildResultRow(
+    String label,
+    String value,
+    Color labelColor,
+    Color valueColor,
+  ) {
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 2),
       child: Row(
@@ -1472,7 +2025,11 @@ class _StationSurveyScreenState extends State<StationSurveyScreen> {
           Text(label, style: TextStyle(fontSize: 12, color: labelColor)),
           Text(
             value,
-            style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: valueColor),
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.bold,
+              color: valueColor,
+            ),
           ),
         ],
       ),

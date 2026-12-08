@@ -1,18 +1,23 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:path_provider/path_provider.dart';
+
 import '../database/app_database.dart';
 import '../models/sensor_info.dart';
 import '../services/magnetometer_service.dart';
+import '../services/qgis_export_service.dart';
+import '../theme/app_colors.dart';
+import '../widgets/app_bottom_nav.dart';
+import '../widgets/app_card.dart';
+import '../widgets/app_drawer.dart';
+import '../widgets/app_header.dart';
+import 'anomaly_map_screen.dart';
 
-/// Layar Pengaturan & Preferensi aplikasi GeoMag.
+/// Pengaturan & Ekspor Data Geofisika (Figma frame 2:993).
 class SettingsScreen extends StatefulWidget {
   final AppDatabase database;
   final MagnetometerService? service;
 
-  const SettingsScreen({
-    super.key,
-    required this.database,
-    this.service,
-  });
+  const SettingsScreen({super.key, required this.database, this.service});
 
   @override
   State<SettingsScreen> createState() => _SettingsScreenState();
@@ -20,20 +25,21 @@ class SettingsScreen extends StatefulWidget {
 
 class _SettingsScreenState extends State<SettingsScreen> {
   SensorInfo? _sensorInfo;
-  bool _useMicroT = true;
-  double _highThresholdMicroT = 58.0;
-  double _mediumThresholdMicroT = 48.0;
 
   int _surveyCount = 0;
   int _stationCount = 0;
   int _sampleCount = 0;
   bool _isLoadingStats = true;
 
+  /// Ambang Noise Kritis (µT) dari `Devices.noiseFloor` kalau tersimpan (nT→µT).
+  double? _noiseCriticalMicroT;
+
   @override
   void initState() {
     super.initState();
     _loadStats();
     _loadSensorInfo();
+    _loadNoiseCritical();
   }
 
   Future<void> _loadStats() async {
@@ -53,15 +59,24 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
-  Future<void> _loadSensorInfo() async {
-    if (widget.service != null) {
-      try {
-        final info = await widget.service!.getSensorInfo();
-        if (mounted) {
-          setState(() => _sensorInfo = info);
-        }
-      } catch (_) {}
+  Future<void> _loadNoiseCritical() async {
+    try {
+      final device = await widget.database.getDevice('default-device');
+      final noiseFloorNt = device?.noiseFloorNt;
+      if (mounted && noiseFloorNt != null) {
+        setState(() => _noiseCriticalMicroT = noiseFloorNt / 1000.0);
+      }
+    } catch (_) {
+      // Belum ada nilai noise dari uji ketenangan.
     }
+  }
+
+  Future<void> _loadSensorInfo() async {
+    if (widget.service == null) return;
+    try {
+      final info = await widget.service!.getSensorInfo();
+      if (mounted) setState(() => _sensorInfo = info);
+    } catch (_) {}
   }
 
   Future<void> _confirmFactoryReset() async {
@@ -104,7 +119,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(
-              content: Text('Semua data aplikasi berhasil direset bersih dari nol!'),
+              content: Text(
+                'Semua data aplikasi berhasil direset bersih dari nol!',
+              ),
               backgroundColor: Colors.green,
             ),
           );
@@ -122,221 +139,361 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
+  /// Ekspor seluruh sesi survei ke CSV memakai `QgisExportService` existing.
+  Future<void> _exportEntireSurveyCsv() async {
+    try {
+      final db = widget.database;
+      final stationRows = await db.select(db.stations).get();
+      final resultRows = await db.select(db.stationResults).get();
+      final anomalyRows = await db.select(db.anomalies).get();
+
+      final resultMap = {for (final r in resultRows) r.stationId: r};
+      final anomalyMap = {for (final a in anomalyRows) a.stationId: a};
+
+      final markers = <MapStationMarker>[];
+      for (final st in stationRows) {
+        final result = resultMap[st.id];
+        if (result == null) continue; // tidak menebak nilai yang tidak ada
+        final anomaly = anomalyMap[st.id];
+
+        markers.add(
+          MapStationMarker(
+            stationId: st.id,
+            sequenceNumber: st.sequenceNumber,
+            x: st.localX ?? 0.0,
+            y: st.localY ?? 0.0,
+            latitude: st.latitude,
+            longitude: st.longitude,
+            totalFieldNt: result.totalFieldMeanNt,
+            diurnalCorrectionNt: anomaly?.diurnalCorrectionNt,
+            fIgrfNt: anomaly?.fIgrfNt,
+            deltaTNt: anomaly?.deltaTNt,
+            isAccepted: result.isAccepted,
+            qualityFlag: result.isAccepted
+                ? 'ACCEPTED'
+                : (result.rejectionReason ?? 'REJECTED'),
+          ),
+        );
+      }
+
+      final dir = await getApplicationDocumentsDirectory();
+      final timestamp = DateTime.now().millisecondsSinceEpoch;
+      const exportService = QgisExportService();
+      final file = await exportService.exportCsvToFile(
+        stations: markers,
+        filePath: '${dir.path}/geomag_session_all_$timestamp.csv',
+      );
+
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('CSV sesi survei diekspor:\n${file.path}'),
+            backgroundColor: AppColors.limeDark,
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Gagal mengekspor CSV: $e'),
+            backgroundColor: Colors.red,
+          ),
+        );
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('Pengaturan'),
+      drawer: AppDrawer(
+        current: AppDrawerPage.settings,
+        database: widget.database,
+        service: widget.service,
+      ),
+      appBar: const AppHeader(
+        title: 'Pengaturan & Data',
+        subtitle: 'Konfigurasi & Ekspor',
       ),
       body: ListView(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
         children: [
-          // 1. Preferensi Tampilan Satuan
-          _buildSectionHeader('Tampilan Satuan Medan Magnet', theme),
-          Card(
-            elevation: 1,
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-            child: Padding(
-              padding: const EdgeInsets.all(12),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  SizedBox(
-                    width: double.infinity,
-                    child: SegmentedButton<bool>(
-                      segments: const [
-                        ButtonSegment(
-                          value: true,
-                          label: Text('MikroTesla (µT) • Ramah Awam', style: TextStyle(fontSize: 12)),
-                          icon: Icon(Icons.speed, size: 16),
-                        ),
-                        ButtonSegment(
-                          value: false,
-                          label: Text('NanoTesla (nT) • Geofisika', style: TextStyle(fontSize: 12)),
-                          icon: Icon(Icons.analytics, size: 16),
-                        ),
-                      ],
-                      selected: {_useMicroT},
-                      onSelectionChanged: (val) {
-                        setState(() => _useMicroT = val.first);
-                      },
-                    ),
+          // Kartu Konfigurasi Instrumen.
+          AppCard(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                _cardTitle('Konfigurasi Instrumen', Icons.tune_outlined),
+                const SizedBox(height: 10),
+                _settingRow(
+                  title: 'Model IGRF-13',
+                  subtitle: 'Koreksi medan utama bumi',
+                  trailing: _pill('Otomatis (GPS)', lime: true),
+                ),
+                const Divider(color: AppColors.cardBorder, height: 18),
+                _settingRow(
+                  title: 'Ambang Noise Kritis',
+                  subtitle: 'Peringatan deviasi standar',
+                  trailing: _pill(
+                    _noiseCriticalMicroT == null
+                        ? '—'
+                        : '${_noiseCriticalMicroT!.toStringAsFixed(2)} µT',
                   ),
-                  const SizedBox(height: 8),
-                  Text(
-                    _useMicroT
-                        ? 'Skala angka 40-70 µT (mudah dibaca, rekomendasi untuk pemula)'
-                        : 'Skala angka 40.000-70.000 nT (satuan baku survei magnetik bumi profesional)',
-                    style: TextStyle(fontSize: 11, color: theme.colorScheme.onSurfaceVariant),
-                  ),
-                ],
-              ),
+                ),
+              ],
             ),
           ),
-          const SizedBox(height: 16),
+          const SizedBox(height: 14),
 
-          // 2. Ambang Deteksi Anomali
-          _buildSectionHeader('Ambang Batas Deteksi Anomali', theme),
-          Card(
-            elevation: 1,
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
+          // Kartu Manajemen Penyimpanan.
+          AppCard(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                _cardTitle('Manajemen Penyimpanan', Icons.storage_outlined),
+                const SizedBox(height: 8),
+                const Text(
+                  'Format ekspor: QGIS GeoTIFF, Surfer/Oasis Montaj CSV, GeoJSON',
+                  style: TextStyle(
+                    fontSize: 12,
+                    height: 1.4,
+                    color: AppColors.textSecondary,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                ElevatedButton.icon(
+                  icon: const Icon(
+                    Icons.download,
+                    size: 18,
+                    color: AppColors.limeDarker,
+                  ),
+                  label: const Text('⬇ Ekspor Seluruh Sesi Survei (CSV)'),
+                  style: ElevatedButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(vertical: 14),
+                  ),
+                  onPressed: _exportEntireSurveyCsv,
+                ),
+                const SizedBox(height: 8),
+                OutlinedButton.icon(
+                  icon: const Icon(Icons.cleaning_services_outlined, size: 18),
+                  label: const Text('Bersihkan Cache Survei'),
+                  style: OutlinedButton.styleFrom(
+                    backgroundColor: AppColors.card,
+                    foregroundColor: AppColors.textPrimary,
+                    side: const BorderSide(color: AppColors.cardBorder),
+                    padding: const EdgeInsets.symmetric(vertical: 14),
+                  ),
+                  onPressed: _confirmFactoryReset,
+                ),
+                const SizedBox(height: 12),
+                if (_isLoadingStats)
+                  const Center(child: CircularProgressIndicator())
+                else
                   Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      const Text('Batas Anomali Tinggi (Logam/Kabel):', style: TextStyle(fontSize: 13)),
-                      Text(
-                        '${_highThresholdMicroT.toStringAsFixed(0)} µT',
-                        style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.red),
-                      ),
+                      Expanded(child: _statChip('Survei', '$_surveyCount')),
+                      const SizedBox(width: 8),
+                      Expanded(child: _statChip('Titik', '$_stationCount')),
+                      const SizedBox(width: 8),
+                      Expanded(child: _statChip('Sampel', '$_sampleCount')),
                     ],
                   ),
-                  Slider(
-                    value: _highThresholdMicroT,
-                    min: 50.0,
-                    max: 80.0,
-                    divisions: 30,
-                    label: '${_highThresholdMicroT.toStringAsFixed(0)} µT',
-                    onChanged: (val) => setState(() => _highThresholdMicroT = val),
-                  ),
-                  const SizedBox(height: 8),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      const Text('Batas Anomali Sedang (Logam Ringan):', style: TextStyle(fontSize: 13)),
-                      Text(
-                        '${_mediumThresholdMicroT.toStringAsFixed(0)} µT',
-                        style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.orange),
-                      ),
-                    ],
-                  ),
-                  Slider(
-                    value: _mediumThresholdMicroT,
-                    min: 44.0,
-                    max: 55.0,
-                    divisions: 22,
-                    label: '${_mediumThresholdMicroT.toStringAsFixed(0)} µT',
-                    onChanged: (val) => setState(() => _mediumThresholdMicroT = val),
-                  ),
-                ],
-              ),
+              ],
             ),
           ),
-          const SizedBox(height: 16),
+          const SizedBox(height: 14),
 
-          // 3. Manajemen Database & Penyimpanan
-          _buildSectionHeader('Penyimpanan Data & Reset Pabrik', theme),
-          Card(
-            elevation: 1,
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  _isLoadingStats
-                      ? const Center(child: CircularProgressIndicator())
-                      : Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceAround,
-                          children: [
-                            _buildStatItem('Proyek Survei', '$_surveyCount', theme),
-                            _buildStatItem('Titik Stasiun', '$_stationCount', theme),
-                            _buildStatItem('Sampel Sensor', '$_sampleCount', theme),
-                          ],
-                        ),
-                  const Divider(height: 24),
-                  SizedBox(
-                    width: double.infinity,
-                    child: OutlinedButton.icon(
-                      icon: const Icon(Icons.delete_forever, color: Colors.red),
-                      label: const Text(
-                        'Reset Seluruh Data Aplikasi (Mulai dari Nol)',
-                        style: TextStyle(color: Colors.red, fontWeight: FontWeight.bold),
-                      ),
-                      style: OutlinedButton.styleFrom(
-                        side: const BorderSide(color: Colors.redAccent),
-                        padding: const EdgeInsets.symmetric(vertical: 12),
-                      ),
-                      onPressed: _confirmFactoryReset,
+          // Reset penuh existing (tetap bisa diakses).
+          AppCard(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                _cardTitle('Reset & Penyimpanan', Icons.restart_alt_outlined),
+                const SizedBox(height: 8),
+                OutlinedButton.icon(
+                  icon: const Icon(Icons.delete_forever, color: Colors.red),
+                  label: const Text(
+                    'Reset Seluruh Data Aplikasi (Mulai dari Nol)',
+                    style: TextStyle(
+                      color: Colors.red,
+                      fontWeight: FontWeight.bold,
                     ),
                   ),
-                ],
-              ),
+                  style: OutlinedButton.styleFrom(
+                    side: const BorderSide(color: Colors.redAccent),
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                  ),
+                  onPressed: _confirmFactoryReset,
+                ),
+              ],
             ),
           ),
-          const SizedBox(height: 16),
+          const SizedBox(height: 14),
 
-          // 4. Informasi Perangkat & Sensor
-          _buildSectionHeader('Informasi Perangkat & Sensor', theme),
-          Card(
-            elevation: 1,
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  _buildInfoRow('Aplikasi', 'GeoMag v1.0.0'),
-                  const SizedBox(height: 8),
-                  _buildInfoRow('Tipe Sensor', _sensorInfo?.isUncalibrated == true ? 'Uncalibrated (Presisi Tinggi)' : 'Standar'),
-                  const SizedBox(height: 8),
-                  _buildInfoRow('Chip Magnetometer', _sensorInfo?.name ?? 'Sensor Internal HP'),
-                  const SizedBox(height: 8),
-                  _buildInfoRow('Resolusi Sensor', '${_sensorInfo?.resolutionMicroT?.toStringAsFixed(3) ?? "-"} µT'),
-                  const SizedBox(height: 8),
-                  _buildInfoRow('Database Lokal', 'SQLite Drift (Encrypted/Offline)'),
-                ],
-              ),
+          // Informasi perangkat & sensor existing.
+          AppCard(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                _cardTitle(
+                  'Informasi Perangkat & Sensor',
+                  Icons.sensors_outlined,
+                ),
+                const SizedBox(height: 8),
+                _kv('Aplikasi', 'GeoMag v1.0.0'),
+                _kv(
+                  'Tipe Sensor',
+                  _sensorInfo?.isUncalibrated == true
+                      ? 'Uncalibrated (Presisi Tinggi)'
+                      : 'Standar',
+                ),
+                _kv(
+                  'Chip Magnetometer',
+                  _sensorInfo?.name ?? 'Sensor Internal HP',
+                ),
+                _kv(
+                  'Resolusi Sensor',
+                  _sensorInfo?.resolutionMicroT == null
+                      ? '—'
+                      : '${_sensorInfo!.resolutionMicroT!.toStringAsFixed(3)} µT',
+                ),
+                _kv('Database Lokal', 'SQLite Drift (Offline)'),
+              ],
             ),
           ),
           const SizedBox(height: 24),
         ],
       ),
+      bottomNavigationBar: AppBottomNav(
+        current: AppNavTab.menu,
+        database: widget.database,
+        service: widget.service,
+      ),
     );
   }
 
-  Widget _buildSectionHeader(String title, ThemeData theme) {
-    return Padding(
-      padding: const EdgeInsets.only(left: 4, bottom: 6),
+  Widget _cardTitle(String title, IconData icon) {
+    return Row(
+      children: [
+        Icon(icon, size: 18, color: AppColors.limeDark),
+        const SizedBox(width: 8),
+        Flexible(
+          child: Text(
+            title,
+            style: const TextStyle(
+              fontSize: 15,
+              fontWeight: FontWeight.w700,
+              color: AppColors.textPrimary,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _settingRow({
+    required String title,
+    required String subtitle,
+    required Widget trailing,
+  }) {
+    return Row(
+      children: [
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                title,
+                style: const TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w600,
+                  color: AppColors.textPrimary,
+                ),
+              ),
+              const SizedBox(height: 3),
+              Text(
+                subtitle,
+                style: const TextStyle(
+                  fontSize: 11.5,
+                  color: AppColors.textSecondary,
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(width: 8),
+        trailing,
+      ],
+    );
+  }
+
+  Widget _pill(String value, {bool lime = false}) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+      decoration: BoxDecoration(
+        color: lime ? AppColors.limePill : AppColors.background,
+        borderRadius: BorderRadius.circular(AppRadius.pill),
+        border: Border.all(color: AppColors.cardBorder),
+      ),
       child: Text(
-        title,
-        style: TextStyle(
-          fontSize: 12,
-          fontWeight: FontWeight.bold,
-          color: theme.colorScheme.primary,
+        value,
+        style: const TextStyle(
+          fontSize: 11,
+          fontWeight: FontWeight.w700,
+          color: AppColors.limeDark,
         ),
       ),
     );
   }
 
-  Widget _buildStatItem(String label, String value, ThemeData theme) {
-    return Column(
-      children: [
-        Text(
-          value,
-          style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.bold),
-        ),
-        Text(
-          label,
-          style: TextStyle(fontSize: 11, color: theme.colorScheme.onSurfaceVariant),
-        ),
-      ],
+  Widget _statChip(String label, String value) {
+    return Container(
+      padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 8),
+      decoration: BoxDecoration(
+        color: AppColors.background,
+        borderRadius: BorderRadius.circular(AppRadius.small),
+        border: Border.all(color: AppColors.cardBorder),
+      ),
+      child: Column(
+        children: [
+          Text(
+            value,
+            style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
+          ),
+          Text(
+            label,
+            style: const TextStyle(
+              fontSize: 10.5,
+              color: AppColors.textSecondary,
+            ),
+          ),
+        ],
+      ),
     );
   }
 
-  Widget _buildInfoRow(String label, String val) {
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-      children: [
-        Text(label, style: const TextStyle(fontSize: 12, color: Colors.grey)),
-        Text(val, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
-      ],
+  Widget _kv(String label, String value) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 5),
+      child: Row(
+        children: [
+          Expanded(child: Text(label, style: const TextStyle(fontSize: 12))),
+          Flexible(
+            child: Text(
+              value,
+              style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 12),
+              textAlign: TextAlign.right,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

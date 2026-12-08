@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:math';
 
 import 'package:drift/native.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:geomag/database/app_database.dart';
 import 'package:geomag/models/magnetometer_sample.dart';
@@ -18,10 +18,10 @@ class MockNoiseMagService extends MagnetometerService {
 
   @override
   Future<SensorInfo> getSensorInfo() async => const SensorInfo(
-        available: true,
-        isUncalibrated: true,
-        name: 'Test Magnetometer',
-      );
+    available: true,
+    isUncalibrated: true,
+    name: 'Test Magnetometer',
+  );
 
   void emitSamples(int count, double baseMicroT) {
     for (var i = 0; i < count; i++) {
@@ -54,60 +54,61 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   testWidgets(
-      'NoiseTestScreen menampilkan instruksi, menjalankan uji noise, dan menyimpan ke database',
-      (tester) async {
-    final mockService = MockNoiseMagService();
-    final testDb = AppDatabase(NativeDatabase.memory());
+    'NoiseTestScreen menampilkan instruksi, menjalankan uji noise, dan menyimpan ke database',
+    (tester) async {
+      final mockService = MockNoiseMagService();
+      final testDb = AppDatabase(NativeDatabase.memory());
 
-    await tester.pumpWidget(
-      MaterialApp(
-        home: NoiseTestScreen(
-          service: mockService,
-          database: testDb,
-          testDurationSeconds: 2, // 2 detik untuk tes cepat
+      await tester.pumpWidget(
+        MaterialApp(
+          home: NoiseTestScreen(
+            service: mockService,
+            database: testDb,
+            testDurationSeconds: 2, // 2 detik untuk tes cepat
+          ),
         ),
-      ),
-    );
+      );
 
-    await tester.pumpAndSettle();
+      await tester.pumpAndSettle();
 
-    expect(find.text('Uji Lantai Noise HP'), findsOneWidget);
-    expect(find.text('Protokol Uji Noise'), findsOneWidget);
-    expect(find.textContaining('Mulai Uji Lantai Noise'), findsOneWidget);
+      expect(find.text('Uji Lantai Noise HP'), findsOneWidget);
+      expect(find.text('Protokol Uji Noise'), findsOneWidget);
+      expect(find.textContaining('Mulai Uji Lantai Noise'), findsOneWidget);
 
-    // Tekan Mulai Uji
-    await tester.tap(find.textContaining('Mulai Uji Lantai Noise'));
-    await tester.pump();
+      // Tekan Mulai Uji
+      await tester.tap(find.textContaining('Mulai Uji Lantai Noise'));
+      await tester.pump();
 
-    // Pancarkan 15 sampel medan magnetik
-    mockService.emitSamples(15, 45.0);
-    await tester.pump();
+      // Pancarkan 15 sampel medan magnetik
+      mockService.emitSamples(15, 45.0);
+      await tester.pump();
 
-    // Fast-forward 2 detik sampai countdown selesai
-    await tester.pump(const Duration(seconds: 1));
-    await tester.pump(const Duration(seconds: 1));
-    await tester.pumpAndSettle();
+      // Fast-forward 2 detik sampai countdown selesai
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pumpAndSettle();
 
-    // Verifikasi hasil Allan Deviation muncul
-    expect(find.text('Hasil Pengukuran Allan Deviation'), findsOneWidget);
-    expect(find.text('Lantai Noise Terukur:'), findsOneWidget);
-    expect(find.text('Simpan Lantai Noise ke Profil HP'), findsOneWidget);
+      // Verifikasi hasil Allan Deviation muncul
+      expect(find.text('Hasil Pengukuran Allan Deviation'), findsOneWidget);
+      expect(find.text('Lantai Noise Terukur:'), findsOneWidget);
+      expect(find.text('Simpan Lantai Noise ke Profil HP'), findsOneWidget);
 
-    // Simpan ke profil HP
-    final saveButtonFinder = find.text('Simpan Lantai Noise ke Profil HP');
-    await tester.ensureVisible(saveButtonFinder);
-    await tester.tap(saveButtonFinder);
-    await tester.pumpAndSettle();
+      // Simpan ke profil HP
+      final saveButtonFinder = find.text('Simpan Lantai Noise ke Profil HP');
+      await tester.ensureVisible(saveButtonFinder);
+      await tester.tap(saveButtonFinder);
+      await tester.pumpAndSettle();
 
-    expect(find.text('Tersimpan di Profil HP ✓'), findsOneWidget);
+      expect(find.text('Tersimpan di Profil HP ✓'), findsOneWidget);
 
-    // Verifikasi di database
-    final device = await testDb.getDevice('default-device');
-    expect(device, isNotNull);
-    expect(device!.noiseFloorNt, isNotNull);
-    expect(device.noiseFloorNt!, greaterThan(0.0));
+      // Verifikasi di database
+      final device = await testDb.getDevice('default-device');
+      expect(device, isNotNull);
+      expect(device!.noiseFloorNt, isNotNull);
+      expect(device.noiseFloorNt!, greaterThan(0.0));
 
-    mockService.close();
-    await testDb.close();
-  });
+      mockService.close();
+      await testDb.close();
+    },
+  );
 }

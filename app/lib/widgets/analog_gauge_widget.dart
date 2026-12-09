@@ -24,12 +24,17 @@ class AnalogGaugeWidget extends StatelessWidget {
   /// Label baseline koreksi medan (Figma: "Baseline IGRF-13 Aktif").
   final String baselineLabel;
 
+  /// Alasan ΔT belum tersedia (mis. GPS nonaktif/izin ditolak). Ditampilkan
+  /// kecil di bawah badge supaya pengguna tahu data apa yang kurang.
+  final String? deltaTUnavailableReason;
+
   const AnalogGaugeWidget({
     super.key,
     required this.valueNt,
     this.minNt = 0.0,
     this.maxNt = 100000.0,
     this.deltaTNt,
+    this.deltaTUnavailableReason,
     this.baselineLabel = 'Baseline IGRF-13 Aktif',
   });
 
@@ -179,6 +184,17 @@ class AnalogGaugeWidget extends StatelessWidget {
               ),
             ],
           ),
+          if (deltaTNt == null && deltaTUnavailableReason != null) ...[
+            const SizedBox(height: 6),
+            Text(
+              deltaTUnavailableReason!,
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                color: AppColors.textSecondary,
+                fontSize: 10.5,
+              ),
+            ),
+          ],
         ],
       ),
     );

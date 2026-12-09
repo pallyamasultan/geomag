@@ -8,6 +8,8 @@ import '../database/app_database.dart';
 import '../models/magnetometer_sample.dart';
 import '../models/sensor_info.dart';
 import '../services/ellipsoid_calibration_service.dart';
+import '../services/igrf_service.dart';
+import '../services/location_service.dart';
 import '../services/magnetometer_service.dart';
 import '../services/recording_session_service.dart';
 import '../theme/app_theme.dart';
@@ -24,8 +26,16 @@ import '../widgets/live_waveform_chart.dart';
 class HomeScreen extends StatefulWidget {
   final MagnetometerService? service;
   final AppDatabase? database;
+  final LocationService? locationService;
+  final IIgrfService? igrfService;
 
-  const HomeScreen({super.key, this.service, this.database});
+  const HomeScreen({
+    super.key,
+    this.service,
+    this.database,
+    this.locationService,
+    this.igrfService,
+  });
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
@@ -35,6 +45,8 @@ class _HomeScreenState extends State<HomeScreen> with RouteAware {
   late final MagnetometerService _magnetometerService;
   late final AppDatabase _database;
   late final RecordingSessionService _recordingSessionService;
+  late final LocationService _locationService;
+  late final IIgrfService _igrfService;
 
   SensorInfo? _sensorInfo;
   MagnetometerSample? _lastSample;
@@ -47,8 +59,16 @@ class _HomeScreenState extends State<HomeScreen> with RouteAware {
   Timer? _durationTimer;
   Duration _recordingDuration = Duration.zero;
 
-  /// Anomali ΔT terbaru dari database kalau ada (nT).
-  double? _latestDeltaTNt;
+  /// Baseline F_IGRF pada lokasi GPS saat ini (nT). Null bila belum tersedia.
+  double? _igrfBaselineNt;
+
+  /// ΔT live = medan terkalibrasi - F_IGRF (nT).
+  double? _liveDeltaTNt;
+
+  /// Alasan ΔT belum tersedia, ditampilkan di badge gauge.
+  String? _deltaTStatus = 'Mencari GPS…';
+
+  bool _isLoadingIgrfBaseline = false;
 
   // Riwayat data gelombang untuk grafik real-time bergulir
   final List<double> _waveformHistory = [];
@@ -64,11 +84,13 @@ class _HomeScreenState extends State<HomeScreen> with RouteAware {
     _magnetometerService = widget.service ?? MagnetometerService();
     _database = widget.database ?? AppDatabase();
     _recordingSessionService = RecordingSessionService(database: _database);
+    _locationService = widget.locationService ?? LocationService();
+    _igrfService = widget.igrfService ?? const IgrfService();
     // Stream sensor harus aktif sejak Beranda dibuka, bukan hanya saat rekam.
     _startSensorStream();
     _loadSensorInfo();
     _loadActiveCalibration();
-    _loadLatestDeltaT();
+    _loadIgrfBaseline();
   }
 
   /// Berlangganan stream magnetometer untuk tampilan live Beranda.
@@ -103,7 +125,11 @@ class _HomeScreenState extends State<HomeScreen> with RouteAware {
       _waveformHistory.removeAt(0);
     }
 
-    setState(() => _lastSample = sample);
+    final baseline = _igrfBaselineNt;
+    setState(() {
+      _lastSample = sample;
+      _liveDeltaTNt = baseline == null ? null : currentNt - baseline;
+    });
   }
 
   @override
@@ -120,6 +146,11 @@ class _HomeScreenState extends State<HomeScreen> with RouteAware {
   void didPopNext() {
     _loadActiveCalibration();
     _loadSensorInfo();
+    // Coba lagi baseline IGRF kalau sebelumnya gagal (mis. izin GPS baru
+    // diberikan dari pengaturan).
+    if (_igrfBaselineNt == null) {
+      _loadIgrfBaseline();
+    }
   }
 
   Future<void> _loadActiveCalibration() async {
@@ -152,18 +183,62 @@ class _HomeScreenState extends State<HomeScreen> with RouteAware {
     }
   }
 
-  Future<void> _loadLatestDeltaT() async {
+  /// Menghitung baseline F_IGRF dari GPS aktual, lalu ΔT live =
+  /// medan terkalibrasi − F_IGRF. Kalau GPS/izin belum tersedia, alasan
+  /// disimpan di [_deltaTStatus] supaya badge tidak diam-diam "—".
+  Future<void> _loadIgrfBaseline() async {
+    if (_isLoadingIgrfBaseline) return;
+    setState(() {
+      _isLoadingIgrfBaseline = true;
+      _deltaTStatus = 'Mencari GPS…';
+    });
+
     try {
-      final anomalies = await _database.select(_database.anomalies).get();
-      if (anomalies.isEmpty || !mounted) return;
-      anomalies.sort((a, b) => b.calculatedAt.compareTo(a.calculatedAt));
-      final value = anomalies.first.deltaTNt;
-      if (value != null && mounted) {
-        setState(() => _latestDeltaTNt = value);
+      final coords = await _locationService.getCurrentCoordinates();
+      if (coords == null) {
+        if (!mounted) return;
+        setState(() {
+          _isLoadingIgrfBaseline = false;
+          _deltaTStatus = 'Titik GPS belum tersedia';
+        });
+        return;
       }
+
+      final igrf = _igrfService.calculate(
+        latitudeDeg: coords.latitude,
+        longitudeDeg: coords.longitude,
+        date: DateTime.now(),
+      );
+
+      if (!mounted) return;
+      setState(() {
+        _igrfBaselineNt = igrf.fTotalNt;
+        _isLoadingIgrfBaseline = false;
+        _deltaTStatus = null;
+        final sample = _lastSample;
+        if (sample != null) {
+          _liveDeltaTNt = _calculateCalibratedNt(sample) - igrf.fTotalNt;
+        }
+      });
+    } on LocationServiceDisabledException {
+      _setDeltaTUnavailable('GPS nonaktif — aktifkan lokasi untuk ΔT');
+    } on LocationPermissionPermanentlyDeniedException {
+      _setDeltaTUnavailable('Izin lokasi ditolak permanen');
+    } on LocationPermissionDeniedException {
+      _setDeltaTUnavailable('Izin lokasi diperlukan untuk ΔT');
     } catch (_) {
-      // Belum ada anomali tersimpan
+      _setDeltaTUnavailable('Baseline IGRF gagal dihitung');
     }
+  }
+
+  void _setDeltaTUnavailable(String reason) {
+    if (!mounted) return;
+    setState(() {
+      _isLoadingIgrfBaseline = false;
+      _igrfBaselineNt = null;
+      _liveDeltaTNt = null;
+      _deltaTStatus = reason;
+    });
   }
 
   double _calculateCalibratedNt(MagnetometerSample sample) {
@@ -328,7 +403,7 @@ class _HomeScreenState extends State<HomeScreen> with RouteAware {
       appBar: AppHeader(
         title: 'GeoMag',
         action: AppHeaderActionButton(
-          label: _isRecording ? 'Berhenti' : '+ Catat Titik',
+          label: _isRecording ? 'Berhenti' : 'Catat Titik',
           icon: _isRecording ? Icons.stop : Icons.add,
           onPressed: _isRecording ? _stopRecording : _startRecording,
         ),
@@ -372,7 +447,13 @@ class _HomeScreenState extends State<HomeScreen> with RouteAware {
             else
               AnalogGaugeWidget(
                 valueNt: currentFieldNt,
-                deltaTNt: _latestDeltaTNt,
+                deltaTNt: _liveDeltaTNt,
+                deltaTUnavailableReason: _liveDeltaTNt == null
+                    ? _deltaTStatus
+                    : null,
+                baselineLabel: _igrfBaselineNt == null
+                    ? 'Baseline IGRF-14'
+                    : 'Baseline IGRF-14 Aktif',
               ),
             const SizedBox(height: 12),
 

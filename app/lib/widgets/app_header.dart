@@ -7,7 +7,7 @@ import 'geomag_logo.dart';
 ///
 /// Dipasang di `Scaffold.appBar`; Scaffold membuatnya tetap di atas saat
 /// konten di-scroll. [action] adalah tombol aksi utama (mis. lime
-/// "+ Catat Titik"); [actions] untuk ikon sekunder.
+/// "Catat Titik" dengan ikon plus); [actions] untuk ikon sekunder.
 class AppHeader extends StatelessWidget implements PreferredSizeWidget {
   final String title;
 
@@ -106,7 +106,7 @@ class AppHeader extends StatelessWidget implements PreferredSizeWidget {
   }
 }
 
-/// Tombol aksi lime pill standar (mis. "+ Catat Titik").
+/// Tombol aksi lime pill standar (mis. "Catat Titik" dengan ikon plus).
 class AppHeaderActionButton extends StatelessWidget {
   final String label;
   final IconData? icon;

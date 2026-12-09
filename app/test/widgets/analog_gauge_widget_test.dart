@@ -52,4 +52,22 @@ void main() {
     );
     expect(find.text('ΔT: -150 nT'), findsOneWidget);
   });
+
+  testWidgets('AnalogGaugeWidget menjelaskan alasan ΔT belum tersedia', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(
+          body: AnalogGaugeWidget(
+            valueNt: 45000.0,
+            deltaTUnavailableReason: 'Izin lokasi diperlukan untuk ΔT',
+          ),
+        ),
+      ),
+    );
+
+    expect(find.text('ΔT: —'), findsOneWidget);
+    expect(find.text('Izin lokasi diperlukan untuk ΔT'), findsOneWidget);
+  });
 }
